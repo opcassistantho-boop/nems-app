@@ -18,7 +18,7 @@ async function enrich(client,rows){
   JOIN public.monitoring m ON m.monitoring_id=k.monitoring_id
   LEFT JOIN LATERAL(SELECT r.details FROM public.nems_store_remarks r
    WHERE LOWER(r.store_email)=LOWER(m.store_email) AND r.product_id=m.product_id AND r.source='STORE_ENCODING'
-     AND r.details->>'revision'=m.xmin::text
+     AND r.details->>'revision'=m.nems_revision::text
    ORDER BY r.created_at DESC,r.remark_id DESC LIMIT 1) sr ON TRUE
   LEFT JOIN LATERAL(SELECT jsonb_agg(jsonb_build_object('assignment_id',a.assignment_id,'status',a.status,
     'due_at',COALESCE(a.due_at,((a.due_date+1)::timestamp AT TIME ZONE 'Asia/Manila')))) AS tasks
