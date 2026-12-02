@@ -503,7 +503,7 @@ module.exports = function registerTaskRoutes({
                 if(Object.hasOwn(req.body||{},'offline_product_revisions')){
                     const expected=req.body.offline_product_revisions;
                     if(!Array.isArray(expected)||expected.length>10000){await client.query('ROLLBACK');return fail(res,400,'Invalid offline task revisions');}
-                    const actual=(await client.query(`SELECT p.product_id,pr.xmin::text AS revision FROM public.products p
+                    const actual=(await client.query(`SELECT p.product_id,pr.nems_revision::text AS revision FROM public.products p
                         JOIN public.suppliers sp ON LOWER(TRIM(sp.supplier_name))=LOWER(TRIM(p.supplier_name))
                         JOIN public.nems_task_assignments a ON a.supplier_id=sp.supplier_id AND a.assignment_id=$1
                         LEFT JOIN public.nems_task_product_progress pr ON pr.assignment_id=a.assignment_id AND pr.product_id=p.product_id
@@ -642,7 +642,7 @@ module.exports = function registerTaskRoutes({
             const products = await pool.query(`
                 SELECT p.product_id, p.sku, p.product_name, p.master_barcode, p.supplier_name,
                        pr.expiration_1, pr.qty_1, pr.expiration_2, pr.qty_2,
-                       pr.expiration_3, pr.qty_3, COALESCE(pr.extra_expirations, '[]'::jsonb) AS extra_expirations, COALESCE(pr.no_stock, FALSE) AS no_stock, pr.saved_at, pr.xmin::text AS revision,
+                       pr.expiration_3, pr.qty_3, COALESCE(pr.extra_expirations, '[]'::jsonb) AS extra_expirations, COALESCE(pr.no_stock, FALSE) AS no_stock, pr.saved_at, pr.nems_revision::text AS revision,
                        (pr.product_id IS NOT NULL) AS encoded
                 FROM public.products p
                 LEFT JOIN public.nems_task_product_progress pr
@@ -754,7 +754,7 @@ module.exports = function registerTaskRoutes({
                 await client.query('ROLLBACK'); return fail(res, 404, 'Product not in assigned supplier');
             }
             await lockProduct(client, getEmail(req), productId);
-            const previous = await client.query(`SELECT pr.*, xmin::text AS revision FROM public.nems_task_product_progress pr
+            const previous = await client.query(`SELECT pr.*, nems_revision::text AS revision FROM public.nems_task_product_progress pr
                 WHERE assignment_id=$1 AND product_id=$2 FOR UPDATE`, [id, productId]);
             if (!Object.hasOwn(b, 'expected_revision') || (b.expected_revision ?? null) !== (previous.rows[0]?.revision ?? null)) {
                 await client.query('ROLLBACK');
@@ -767,7 +767,7 @@ module.exports = function registerTaskRoutes({
                 VALUES ($1, $2, TRUE, $3)
                 ON CONFLICT (assignment_id, product_id) DO UPDATE SET
                     no_stock=TRUE, saved_by=EXCLUDED.saved_by, saved_at=NOW()
-                RETURNING *, xmin::text AS revision
+                RETURNING *, nems_revision::text AS revision
             `, [id, productId, getEmail(req)]) : await client.query(`
                 INSERT INTO public.nems_task_product_progress
                 (assignment_id, product_id, expiration_1, qty_1,
@@ -778,7 +778,7 @@ module.exports = function registerTaskRoutes({
                   expiration_2=EXCLUDED.expiration_2, qty_2=EXCLUDED.qty_2,
                   expiration_3=EXCLUDED.expiration_3, qty_3=EXCLUDED.qty_3,
                   saved_by=EXCLUDED.saved_by, extra_expirations=EXCLUDED.extra_expirations, no_stock=FALSE, saved_at=NOW()
-                RETURNING *, xmin::text AS revision
+                RETURNING *, nems_revision::text AS revision
             `, [id, productId, dates[0], quantities[0], dates[1], quantities[1],
                 dates[2], quantities[2], getEmail(req), JSON.stringify(extras)]);
             await client.query(`INSERT INTO public.nems_store_remarks
