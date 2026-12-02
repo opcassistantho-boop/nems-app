@@ -1150,7 +1150,7 @@ app.post(
             // Store Monitoring stays open; deadline locks apply only to My Task.
 
             await lockProduct(client, user.email, productId);
-            const previous = await client.query(`SELECT m.*, xmin::text AS revision
+            const previous = await client.query(`SELECT m.*, nems_revision::text AS revision
                 FROM public.monitoring m WHERE store_email=$1 AND product_id=$2 FOR UPDATE`, [user.email, productId]);
             if (!Object.hasOwn(req.body, 'expected_revision') ||
                 (req.body.expected_revision ?? null) !== (previous.rows[0]?.revision ?? null)) {
@@ -1200,7 +1200,7 @@ app.post(
                     extra_expirations = EXCLUDED.extra_expirations,
                     updated_at = clock_timestamp(),
                     updated_by = EXCLUDED.updated_by
-                RETURNING monitoring_id, updated_at, xmin::text AS revision
+                RETURNING monitoring_id, updated_at, nems_revision::text AS revision
                 `,
                 [
                     user.email,
@@ -1228,7 +1228,7 @@ app.post(
             // directly; clock timestamps need not be equal to the trigger timestamp.
             const savedHistory = await client.query(`
                 SELECT history_id FROM public.nems_monitoring_history
-                WHERE monitoring_id=$1 AND xmin::text=$2
+                WHERE monitoring_id=$1 AND new_values->>'nems_revision'=$2
                   AND LOWER(changed_by)=LOWER($3)
                 ORDER BY history_id`, [rows[0].monitoring_id, rows[0].revision, user.email]);
             const taskExclusions=lateEncoding.exclusions(taskLocks.rows,rows[0].updated_at?new Date(rows[0].updated_at).getTime():Date.now());
@@ -1929,7 +1929,7 @@ app.get(
                       AND (
                         COALESCE(r.details->'history_ids','[]'::jsonb) @> jsonb_build_array(h.history_id::text)
                         OR (NOT (r.details ? 'history_ids') AND (
-                            r.details->>'revision' = h.xmin::text
+                            r.details->>'revision' = h.new_values->>'nems_revision'
                             OR r.created_at = h.changed_at
                         ))
                       )
@@ -2012,7 +2012,7 @@ app.get(
                       AND (
                         COALESCE(r.details->'history_ids','[]'::jsonb) @> jsonb_build_array(h.history_id::text)
                         OR (NOT (r.details ? 'history_ids') AND (
-                            r.details->>'revision' = h.xmin::text
+                            r.details->>'revision' = h.new_values->>'nems_revision'
                             OR r.created_at = h.changed_at
                         ))
                       )
@@ -2166,7 +2166,7 @@ app.get('/api/offline/bootstrap',authenticate,secureRoute(async(req,res)=>{
     if(req.user.role!=='STORE')throw appError(403,'Offline encoding is for STORE accounts');
     const [catalog,stock,archives,tasks]=await Promise.all([
         pool.query(`SELECT product_id,sku,product_name,master_barcode,master_srp,supplier_name FROM public.products WHERE status='ACTIVE' ORDER BY supplier_name,product_name,product_id`),
-        pool.query(`SELECT m.*,xmin::text AS revision FROM public.monitoring m WHERE store_email=$1 AND store_name=$2`,[req.user.email,req.user.store_name]),
+        pool.query(`SELECT m.*,nems_revision::text AS revision FROM public.monitoring m WHERE store_email=$1 AND store_name=$2`,[req.user.email,req.user.store_name]),
         pool.query(`SELECT product_id,monitoring_snapshot->>'expiration_date' AS date FROM public.nems_expired_archive WHERE LOWER(store_email)=LOWER($1) AND restored_at IS NULL`,[req.user.email]),
         pool.query(`SELECT a.assignment_id,a.status,a.expiry_scope,sp.supplier_name,
             COALESCE(a.due_at,((a.due_date+1)::timestamp AT TIME ZONE 'Asia/Manila')) AS due_at,
@@ -2183,7 +2183,7 @@ app.get('/api/offline/bootstrap',authenticate,secureRoute(async(req,res)=>{
 app.get('/api/store/monitoring/:productId',authenticate,secureRoute(async(req,res)=>{
     if(req.user.role!=='STORE')throw appError(403,'STORE access required');
     const id=validId(req.params.productId);if(!id)throw appError(400,'Invalid product ID');
-    const r=await pool.query(`SELECT m.*,xmin::text AS revision FROM public.monitoring m
+    const r=await pool.query(`SELECT m.*,nems_revision::text AS revision FROM public.monitoring m
         WHERE m.store_email=$1 AND m.store_name=$2 AND m.product_id=$3`,[req.user.email,req.user.store_name,id]);
     const row=r.rows[0];
     if(row){
@@ -2925,7 +2925,7 @@ async function monitoringEntryForChange(client, user, id, lock = false) {
     const scope = storeScope(user, 'm');
     const args = [...scope.args, id];
     const result = await client.query(
-        `SELECT m.*, m.xmin::text AS revision FROM public.monitoring m
+        `SELECT m.*, m.nems_revision::text AS revision FROM public.monitoring m
           WHERE (${scope.sql}) AND m.monitoring_id = $${args.length}${lock ? ' FOR UPDATE' : ''}`, args
     );
     if (!result.rowCount) throw appError(404, 'Monitoring entry not found. Refresh Monitoring.');
@@ -2998,8 +2998,8 @@ app.all(monitoringEntryPath, authenticate, secureRoute(async (req, res) => {
             `UPDATE public.nems_monitoring_history
               SET changed_by=$2, changed_at=clock_timestamp()
               WHERE monitoring_id=$1 AND action=$3
-                AND xmin::text=(txid_current() % 4294967296)::text`,
-            [row.monitoring_id, req.user.email, deleting ? 'DELETE' : 'UPDATE']
+                AND old_values->>'nems_revision'=$4`,
+            [row.monitoring_id, req.user.email, deleting ? 'DELETE' : 'UPDATE', row.revision]
         );
         if (audit.rowCount !== 1) {
             throw appError(503, 'The change was rolled back because Monitoring History could not record it.');
