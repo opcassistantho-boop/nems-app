@@ -2861,8 +2861,8 @@ app.post('/api/admin/import/confirm',authenticate,adminOnly,secureRoute(async(re
     // Consume before awaiting, preventing two confirmations on this process.
     importPreviews.delete(token);
     const result=await transaction(async c=>{
-        // Same lock order across Products and Suppliers imports; blocks concurrent master edits.
-        await c.query('LOCK TABLE public.suppliers,public.products,public.nems_product_barcodes IN SHARE ROW EXCLUSIVE MODE');
+        // Keep the preview comparison and writes in one serializable transaction.
+        await c.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
         const table=p.type==='PRODUCTS'?'products':'suppliers',idField=p.type==='PRODUCTS'?'product_id':'supplier_id';
         const rows=(await c.query(`SELECT * FROM public.${table} ORDER BY ${idField}`)).rows;
         const suppliers=(await c.query('SELECT * FROM public.suppliers ORDER BY supplier_id')).rows;
@@ -2883,7 +2883,13 @@ app.post('/api/admin/import/confirm',authenticate,adminOnly,secureRoute(async(re
         const audit=(await c.query(`INSERT INTO public.nems_import_history(import_type,imported_by,filename,added_count,updated_count,unchanged_count,changes)
             VALUES($1,$2,$3,$4,$5,$6,$7::jsonb) RETURNING import_id`,[p.type,req.user.email,p.filename,added,updated,unchanged,JSON.stringify(p.changes)])).rows[0];
         return {added,updated,unchanged,import_id:audit.import_id};
-    });res.json(result);
+    }).catch(error=>{
+        if (error.code==='40001' || error.code==='40P01') {
+            throw appError(409,'Another update conflicted with this import. Generate and review a fresh preview.');
+        }
+        throw error;
+    });
+    res.json(result);
 }));
 app.get('/api/admin/import/history',authenticate,adminOnly,secureRoute(async(req,res)=>{
     res.json((await pool.query(`SELECT import_id,import_type,imported_by,filename,added_count,updated_count,unchanged_count,confirmed_at
