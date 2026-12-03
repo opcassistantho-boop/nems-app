@@ -5517,14 +5517,19 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         const body = [...byProduct.values()].map(row=>'<tr>'+[row.product.sku,row.product.master_barcode,row.product.product_name].map(cell).join('')+
             shown.map(shift=>countCell(row[shift],shift,'system_count')+countCell(row[shift],shift,'actual')+
                 varianceCell(row[shift]?.variance)+cell(row[shift]?.counted_by)).join('')+'</tr>');
-        countsPanel.innerHTML = '<div class="row" style="gap:8px;flex-wrap:wrap">'+
-            (data.canImport?'<button type="button" id="hvUpload">Upload System Excel</button>':'')+
-            (data.canExport?'<button type="button" id="hvExport">Download Excel</button>':'')+'</div>'+
-            shown.map(shift=>'<div class="row" style="gap:8px;flex-wrap:wrap">'+
-                (data.canEditSystem&&body.length?'<button type="button" id="hvSystem'+shift+'">Save '+shiftLabels[shift]+' System counts</button>':'')+
-                (edit?(editing.shifts[shift]?'<button type="button" id="hvSave'+shift+'">Save '+shiftLabels[shift]+' Actual counts</button>':
-                    '<button type="button" id="hvStart'+shift+'">Encode '+shiftLabels[shift]+' Actual</button>')+
-                    '<button type="button" id="hvActualExcel'+shift+'">Upload / Download '+shiftLabels[shift]+' Actual Excel</button>':'')+'</div>').join('')+
+        const countActions = shown.map(shift=>
+            (data.canEditSystem&&body.length?'<button type="button" id="hvSystem'+shift+'">Save '+shiftLabels[shift]+' System</button>':'')+
+            (edit?(editing.shifts[shift]?'<button type="button" id="hvSave'+shift+'">Save '+shiftLabels[shift]+' Actual</button>':
+                '<button type="button" id="hvStart'+shift+'">Enter '+shiftLabels[shift]+' Actual</button>'):'')).join('');
+        const excelActions =
+            (data.canImport?'<button type="button" id="hvUpload">System template / upload</button>':'')+
+            (edit?shown.map(shift=>'<button type="button" id="hvActualExcel'+shift+'">'+shiftLabels[shift]+' Actual template / upload</button>').join(''):'')+
+            (data.canExport?'<button type="button" id="hvExport">Download counts report</button>':'');
+        function actionGroup(label,actions) {
+            return actions?'<details><summary style="cursor:pointer;font-weight:600;padding:8px 12px">'+label+
+                '</summary><div class="row" style="gap:8px;flex-wrap:wrap;margin:0 0 8px">'+actions+'</div></details>':'';
+        }
+        countsPanel.innerHTML = actionGroup('Enter counts',countActions)+actionGroup('Excel',excelActions)+
             (body.length?table(headings,body):'');
         for (const [id,value] of drafts) {
             const input = el(id);
