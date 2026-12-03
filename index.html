@@ -569,7 +569,7 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
                 Refresh
             </button>
  
-            <button onclick="downloadMonitoring()">
+            <button id="monitorDownloadButton" onclick="el('monitorDownloadDialog').showModal()">
                 Download Excel
             </button>
         </div>
@@ -609,8 +609,15 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
             </div>
         </div>
 
-        <details id="monitorExportOptions" style="margin:0 0 14px;padding:12px;border:1px solid #d7e0eb;border-radius:7px">
-            <summary style="cursor:pointer;font-weight:bold">Excel Download Options — suppliers and expiration category</summary>
+        <dialog id="monitorDownloadDialog" aria-labelledby="monitorDownloadHeading" style="width:min(740px,92vw);max-height:85vh;padding:20px">
+            <h2 id="monitorDownloadHeading">Download Monitoring</h2>
+            <label for="monitorDownloadScope">Records to include</label>
+            <select id="monitorDownloadScope" onchange="el('monitorExportOptions').hidden=this.value!=='custom'">
+                <option value="all">All Monitoring records</option>
+                <option value="filtered">Current search and expiry filter</option>
+                <option value="custom">Choose suppliers and expiry categories</option>
+            </select>
+            <div id="monitorExportOptions" hidden>
             <p class="muted">Choose suppliers and expiration categories for Excel. If none are selected in either group, all accessible records in that group are included.</p>
             <div class="row" style="margin-bottom:8px">
                 <button type="button" class="secondary small" onclick="setMonitoringExportSuppliers(true)">Select All Suppliers</button>
@@ -630,8 +637,17 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
                 <label><input type="checkbox" class="monitor-export-category" value="ORANGE"> ORANGE (91 days–6 months)</label>
                 <label><input type="checkbox" class="monitor-export-category" value="LATER"> LATER (over 6 months)</label>
             </div>
-            <p class="muted">Download Excel exports selected suppliers and selected expiration categories. The Monitoring search/filter does not affect the export.</p>
-        </details>
+            </div>
+            <fieldset style="margin:12px 0">
+                <legend>Additional sheets</legend>
+                <label><input id="monitorDownloadLate" type="checkbox"> Late or Locked Task Entries (review copy)</label>
+                <label><input id="monitorDownloadArchive" type="checkbox"> Permanent Archive</label>
+            </fieldset>
+            <div class="row">
+                <button type="button" onclick="el('monitorDownloadDialog').close();downloadMonitoring()">Download Excel</button>
+                <button type="button" class="secondary" onclick="el('monitorDownloadDialog').close()">Cancel</button>
+            </div>
+        </dialog>
  
         <div class="tablewrap">
             <table>
@@ -2112,7 +2128,7 @@ function setMonitoringExportCategories(checked) {
 }
  
 async function downloadMonitoring(allSupplierCategory = null) {
-    const button=document.querySelector('[onclick="downloadMonitoring()"]');
+    const button=el('monitorDownloadButton');
     if(button?.disabled)return;if(button)button.disabled=true;
     const quickButtons=document.querySelectorAll('[data-color-export]');quickButtons.forEach(b=>b.disabled=true);
     const owner=currentUser?.email;
@@ -2121,13 +2137,20 @@ async function downloadMonitoring(allSupplierCategory = null) {
         if (allSupplierCategory !== null) {
             if (!['RED','BLUE','GREEN','ORANGE','EXPIRED','LATER','ALL'].includes(allSupplierCategory)) throw new Error('Select a valid color.');
             if (allSupplierCategory !== 'ALL') params.append('category', allSupplierCategory);
-        } else {
+        } else if (el('monitorDownloadScope').value==='filtered') {
+            const category = el('monitorCategory').value;
+            const search = el('monitorSearch').value.trim();
+            if (category) params.append('category',category);
+            if (search) params.set('search',search);
+        } else if (el('monitorDownloadScope').value==='custom') {
             el('monitorExportCategories').querySelectorAll('input.monitor-export-category:checked').forEach(input => {
                 params.append('category', input.value);
             });
             const suppliers = Array.from(el('monitorExportSuppliers').querySelectorAll('input.monitor-export-supplier:checked'));
             suppliers.forEach(input => params.append('supplier', input.value));
         }
+        params.set('include_late', allSupplierCategory===null&&el('monitorDownloadLate').checked?'1':'0');
+        params.set('include_archive', allSupplierCategory===null&&el('monitorDownloadArchive').checked?'1':'0');
         const exportUrl = '/api/export/monitoring' + (params.toString() ? '?' + params.toString() : '');
         async function fetchQueuedExport(path) {
             for (let attempt=0;;attempt++) {

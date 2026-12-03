@@ -89,6 +89,9 @@ async function enrichMonitoring(client,rows) {
 
 async function buildMonitoringExport(req){
             const scope = storeScope(req.user);
+            const includeLate = req.query.include_late !== '0';
+            const includeArchive = req.query.include_archive !== '0';
+            const search = typeof req.query.search==='string'?req.query.search.trim().slice(0,100):'';
             const allowedCategories = new Set(['EXPIRED', 'RED', 'BLUE', 'GREEN', 'ORANGE', 'LATER']);
             const rawCategories = req.query.category == null ? [] :
                 (Array.isArray(req.query.category) ? req.query.category : [req.query.category]);
@@ -110,6 +113,10 @@ async function buildMonitoringExport(req){
                 categoryCondition=` AND (${expiryCaseSQL('m.expiration_date','$'+(n-2)+'::date','$'+(n-1)+'::date')})=ANY($${n}::text[])`;}
 
  
+            if (search) {
+                exportArgs.push(search);
+                categoryCondition += ` AND POSITION(LOWER($${exportArgs.length}::text) IN LOWER(CONCAT_WS(' ',m.store_name,m.sku,m.product_name,m.supplier)))>0`;
+            }
             const monitoring = sheet('Monitoring');
             const latePath = path.join(path.dirname(workerData.filename),'late.jsonl');
             const batchSize = 500;
@@ -163,23 +170,31 @@ async function buildMonitoringExport(req){
                     ...(req.user.role === 'ADMIN' ? {'ACTION / REMARKS': record.action_remarks || ''} : {})
                     };
                     monitoring.write(item);
-                    if (item['Excluded Task IDs']) lateRecords.push(JSON.stringify(item));
+                    if (includeLate && item['Excluded Task IDs']) lateRecords.push(JSON.stringify(item));
                 }
                 if (lateRecords.length) await fs.promises.appendFile(latePath,lateRecords.join('\n')+'\n');
             }
             monitoring.close();
-            const late = sheet('Late or Locked Task Entries');
-            if (fs.existsSync(latePath)) {
-                const lines = require('node:readline').createInterface({input:fs.createReadStream(latePath),crlfDelay:Infinity});
-                for await (const line of lines) late.write(JSON.parse(line));
-                await fs.promises.unlink(latePath);
+            if (includeLate) {
+                const late = sheet('Late or Locked Task Entries');
+                if (fs.existsSync(latePath)) {
+                    const lines = require('node:readline').createInterface({input:fs.createReadStream(latePath),crlfDelay:Infinity});
+                    for await (const line of lines) late.write(JSON.parse(line));
+                    await fs.promises.unlink(latePath);
+                }
+                late.close();
             }
-            late.close();
+            if (!includeArchive) return;
 
             const archiveScope=storeScope(req.user,'ar');
             const archiveArgs=[...archiveScope.args];let archiveConditions='';
             if(suppliers.length){archiveArgs.push(suppliers);archiveConditions+=` AND ar.product_snapshot->>'supplier_name'=ANY($${archiveArgs.length}::text[])`;}
             if(categories.length){archiveArgs.push(...expiryBounds(),categories);const n=archiveArgs.length;archiveConditions+=` AND (${expiryCaseSQL("(ar.monitoring_snapshot->>'expiration_date')::date",'$'+(n-2)+'::date','$'+(n-1)+'::date')})=ANY($${n}::text[])`;}
+            if (search) {
+                archiveArgs.push(search);
+                archiveConditions += ` AND POSITION(LOWER($${archiveArgs.length}::text) IN LOWER(CONCAT_WS(' ',ar.store_name,
+                    ar.product_snapshot->>'sku',ar.product_snapshot->>'product_name',ar.product_snapshot->>'supplier_name')))>0`;
+            }
             const archive = sheet('Permanent Archive');
             const archiveSQL = `SELECT ar.*,r.employee_name,r.store_remarks,r.validation_status,r.validated_by,r.validated_at,r.validation_remarks
                 FROM public.nems_expired_archive ar LEFT JOIN public.nems_expired_status_reports r ON r.report_id=ar.source_report_id
