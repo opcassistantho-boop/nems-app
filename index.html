@@ -2128,8 +2128,7 @@ async function downloadMonitoring(allSupplierCategory = null) {
             const suppliers = Array.from(el('monitorExportSuppliers').querySelectorAll('input.monitor-export-supplier:checked'));
             suppliers.forEach(input => params.append('supplier', input.value));
         }
-        const job = await api('/api/export/monitoring' + (params.toString() ? '?' + params.toString() : ''));
-        showMessage('Excel export queued. You can continue working while it is prepared.');
+        const exportUrl = '/api/export/monitoring' + (params.toString() ? '?' + params.toString() : '');
         async function fetchQueuedExport(path) {
             for (let attempt=0;;attempt++) {
                 if(currentUser?.email!==owner)throw new Error('Sign in again to download the export.');
@@ -2140,18 +2139,37 @@ async function downloadMonitoring(allSupplierCategory = null) {
                 }
             }
         }
-        const deadline=Date.now()+10*60000;let status;
-        while(Date.now()<deadline){
-            if(currentUser?.email!==owner)return;
-            await new Promise(resolve=>setTimeout(resolve,document.hidden?10000:2000));
-            if(document.hidden)continue;
-            status=await fetchQueuedExport('/api/exports/'+job.job_id);
-            if(status.state==='FAILED')throw new Error(status.error||'Export failed');
-            if(status.state==='READY')break;
+        async function prepareDownload() {
+            const job = await api(exportUrl);
+            showMessage('Excel export queued. Keep this page open while it is prepared.');
+            const path = '/api/exports/'+job.job_id;
+            const deadline = Date.now()+10*60000;
+            while (Date.now()<deadline) {
+                await new Promise(resolve=>setTimeout(resolve,document.hidden?10000:2000));
+                if (currentUser?.email!==owner) throw new Error('Sign in again to download the export.');
+                if (document.hidden) continue;
+                const status = await fetchQueuedExport(path);
+                if (status.state==='FAILED') throw new Error(status.error||'Export failed');
+                if (status.state==='READY') return fetchQueuedExport(path+'/download');
+            }
+            throw new Error('Export wait expired. Generate the export again.');
         }
-        if(status?.state!=='READY')throw new Error('Export wait expired. Generate the export again.');
-        const response=await fetchQueuedExport('/api/exports/'+job.job_id+'/download');
- 
+        let response;
+        try {
+            response = await prepareDownload();
+        } catch (error) {
+            if (error.status!==404 || error.message!=='Export expired or is unavailable. Generate it again.' ||
+                currentUser?.email!==owner) throw error;
+            try {
+                response = await prepareDownload();
+            } catch (retryError) {
+                if (retryError.status===404 && retryError.message===error.message) {
+                    throw new Error('The server lost the export job twice. Check the service restart history in Northflank.');
+                }
+                throw retryError;
+            }
+        }
+
         const blob = await response.blob();
         const url = URL.createObjectURL(blob);
  
@@ -5513,10 +5531,10 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                 e(shiftLabels[shift]+' '+(field==='actual'?'Actual':'System')+' for '+row.product_name)+'" value="'+e(row[field])+'"></td>';
         }
         const headings = ['Stock #','Barcode','Description',...shown.flatMap(shift=>
-            ['System','Actual','Variance','Counted by'].map(label=>shiftLabels[shift]+' '+label))];
+            ['System','Actual','Variance','Counted by','Actual Value'].map(label=>shiftLabels[shift]+' '+label))];
         const body = [...byProduct.values()].map(row=>'<tr>'+[row.product.sku,row.product.master_barcode,row.product.product_name].map(cell).join('')+
             shown.map(shift=>countCell(row[shift],shift,'system_count')+countCell(row[shift],shift,'actual')+
-                varianceCell(row[shift]?.variance)+cell(row[shift]?.counted_by)).join('')+'</tr>');
+                varianceCell(row[shift]?.variance)+cell(row[shift]?.counted_by)+cell(hviMoney(row[shift]?.actual_value))).join('')+'</tr>');
         const countActions = shown.map(shift=>
             (data.canEditSystem&&body.length?'<button type="button" id="hvSystem'+shift+'">Save '+shiftLabels[shift]+' System</button>':'')+
             (edit?(editing.shifts[shift]?'<button type="button" id="hvSave'+shift+'">Save '+shiftLabels[shift]+' Actual</button>':
@@ -5524,20 +5542,34 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         const excelActions =
             (data.canImport?'<button type="button" id="hvUpload">System template / upload</button>':'')+
             (edit?shown.map(shift=>'<button type="button" id="hvActualExcel'+shift+'">'+shiftLabels[shift]+' Actual template / upload</button>').join(''):'')+
-            (data.canExport?'<button type="button" id="hvExport">Download counts report</button>':'');
+            (data.downloadFormats.length?'<button type="button" id="hvExport">Download counts report</button>':'');
         function actionGroup(label,actions) {
             return actions?'<details><summary style="cursor:pointer;font-weight:600;padding:8px 12px">'+label+
                 '</summary><div class="row" style="gap:8px;flex-wrap:wrap;margin:0 0 8px">'+actions+'</div></details>':'';
         }
-        countsPanel.innerHTML = actionGroup('Enter counts',countActions)+actionGroup('Excel',excelActions)+
+        const totals = shown.map(shift=>{
+            const row = data.rows.find(row=>row.shift===shift);
+            const missing = Number(row?.missing_cost_count)||0;
+            return '<div><strong>'+shiftLabels[shift]+' total actual value</strong> '+e(hviMoney(row?.shift_actual_value)||'—')+
+                (missing?' <small>('+missing+' counted items missing landed cost)</small>':'')+'</div>';
+        }).join('');
+        countsPanel.innerHTML = (body.length?totals:'')+actionGroup('Enter counts',countActions)+actionGroup('Files',excelActions)+
             (body.length?table(headings,body):'');
         for (const [id,value] of drafts) {
             const input = el(id);
             if (input && countsPanel.contains(input)) input.value = value;
         }
-        if (data.canExport) bind('hvExport',()=>downloadCounts(params,'BOTH'));
+        if (data.downloadFormats.length===1) {
+            bind('hvExport',()=>downloadCounts(params,selection,data.downloadFormats[0]));
+        } else if (data.downloadFormats.length) {
+            bindDialog('hvExport','Download counts report',()=>async()=>{
+                content.innerHTML = formatMenu('hvReportFormat',data.downloadFormats)+
+                    '<button type="button" id="hvDownloadReport">Download</button>';
+                bind('hvDownloadReport',()=>downloadCounts(params,selection,el('hvReportFormat').value));
+            });
+        }
         if (data.canImport) bindDialog('hvUpload','Upload System Excel',()=>async()=>{
-            setupExcel(params,selection==='BOTH'?'OPENING':selection);
+            setupExcel(params,selection==='BOTH'?'OPENING':selection,data.downloadFormats);
         });
         for (const shift of shown) {
             const save = async (field,now)=>{
@@ -5568,7 +5600,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                 const signed = await acceptDeclaration(params,shift);
                 if (signed&&now()) {
                     openDialog(shiftLabels[shift]+' Actual Excel');
-                    setupExcel(params,shift,signed.declaration);
+                    setupExcel(params,shift,data.downloadFormats,signed.declaration);
                 }
             });
         }
@@ -5637,10 +5669,21 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         });
     }
 
-    function setupExcel(params,shift,declaration) {
+    function hviMoney(value) {
+        return value==null?'':Number(value).toLocaleString('en-PH',{style:'currency',currency:'PHP'});
+    }
+
+    function formatMenu(id,formats) {
+        const labels = {pdf:'PDF',docx:'Word',xlsx:'Excel'};
+        return formats.length>1?'<label for="'+id+'">File format</label><select id="'+id+'">'+
+            formats.map(format=>option(format,labels[format])).join('')+'</select>':'';
+    }
+
+    function setupExcel(params,shift,formats,declaration) {
         content.innerHTML = (declaration?'':'<label for="hvUploadShift">Upload shift</label><select id="hvUploadShift">'+
             option('OPENING','Opening')+option('CLOSING','Closing')+'</select>')+
-            '<button type="button" id="hvTemplateDownload">Download count template</button>'+
+            formatMenu('hvTemplateFormat',formats)+
+            '<button type="button" id="hvTemplateDownload">Download count template'+(formats.length===1?' (PDF)':'')+'</button>'+
             '<label for="hvSystemFile">Excel file</label><input type="file" id="hvSystemFile" accept=".xlsx,.xls">'+
             '<div id="hvImportPreview"></div>';
         const shiftField = el('hvUploadShift'), fileField = el('hvSystemFile');
@@ -5652,12 +5695,12 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
             el('hvImportPreview').replaceChildren();
             if (fileField.files.length) run(now=>previewSystemFile(params,selectedShift(),now,declaration));
         };
-        bind('hvTemplateDownload',()=>downloadCounts(params,selectedShift(),true,declaration));
+        bind('hvTemplateDownload',()=>downloadCounts(params,selectedShift(),el('hvTemplateFormat')?.value||formats[0],true,declaration));
     }
 
-    async function downloadCounts(params,shift,template=false,declaration) {
+    async function downloadCounts(params,shift,format,template=false,declaration) {
         const query = new URLSearchParams(params);
-        query.set('format','xlsx');
+        query.set('format',format);
         query.set('shift',shift);
         if (template) query.set('template',declaration?'actual':'1');
         const headers = {Authorization:'Bearer '+token};
@@ -5667,7 +5710,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement('a');
         link.href = url;
-        link.download = 'NEMS_'+(template?(declaration?'Actual_Template':'System_Template'):'Counts')+'_'+params.get('date')+'_'+shift+'.xlsx';
+        link.download = 'NEMS_'+(template?(declaration?'Actual_Template':'System_Template'):'Counts')+'_'+params.get('date')+'_'+shift+'.'+format;
         document.body.append(link);
         link.click();
         link.remove();

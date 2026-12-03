@@ -29,6 +29,12 @@ const managers = ['AS', 'AOM'];
 const editors = ['ADMIN', 'OPC', 'IC'];
 const countRoles = ['STORE', ...managers];
 const transferRoles = [...editors, ...countRoles];
+const reportRoles = ['ADMIN','AS','AOM','IC','HEAD','OPC'];
+function downloadFormats(role) {
+    if (role==='STORE') return ['pdf'];
+    return reportRoles.includes(role)?['pdf','docx','xlsx']:[];
+}
+
 const allStores = [...editors, 'HEAD'];
 const storeQuery = `SELECT s.store_id,s.store_name,s.store_email,
     COALESCE(h.status,CASE WHEN s.status='ACTIVE' THEN 'ACTIVE' ELSE 'CLOSED' END) AS inventory_status,
@@ -396,7 +402,11 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         const selected = await store(pool,req.user,id);
         const showSystem = true;
         const result = await pool.query(`SELECT p.product_id,p.sku,p.product_name,p.master_barcode,shift.name AS shift,
-            c.actual,c.counted_by,CASE WHEN $3 THEN c.system_count END AS system_count,
+            c.actual,c.counted_by,
+            ROUND(c.actual * p.landed_cost::numeric,2) AS actual_value,
+            SUM(ROUND(c.actual * p.landed_cost::numeric,2)) OVER (PARTITION BY shift.name) AS shift_actual_value,
+            COUNT(*) FILTER (WHERE c.actual IS NOT NULL AND p.landed_cost IS NULL) OVER (PARTITION BY shift.name) AS missing_cost_count,
+            CASE WHEN $3 THEN c.system_count END AS system_count,
             CASE WHEN $3 THEN c.actual-c.system_count END AS variance,
             CASE WHEN c.actual<c.system_count THEN 'Short' WHEN c.actual>c.system_count THEN 'Over'
                 WHEN c.actual=c.system_count THEN 'Matched' END AS variance_status
@@ -406,48 +416,48 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
                 AND c.product_id=p.product_id AND c.shift=shift.name
             WHERE $4 OR EXISTS (SELECT 1 FROM public.nems_hv_days WHERE inventory_date=$1 AND store_id=$2)
             ORDER BY p.product_name,p.product_id,shift.name DESC`,[day,id,showSystem,selected.inventory_status==='ACTIVE']);
-        if (req.query.format==='xlsx') {
+        if (req.query.format!=null) {
+            const format = req.query.format;
+            const formats = downloadFormats(req.user.role);
+            if (!formats.includes(format)) throw appError(403,'This download format is unavailable for your role');
             const shift = req.query.shift;
             const template = ['1','actual'].includes(req.query.template);
-            if (!shifts.includes(shift) && (shift!=='BOTH'||template)) throw appError(400,'Select a shift');
             const actualTemplate = req.query.template==='actual';
-            if (req.user.role==='HEAD'||(template&&!(actualTemplate?countRoles:transferRoles).includes(req.user.role))) {
-                throw appError(403,'This download is unavailable for this role');
+            if (!shifts.includes(shift) && (shift!=='BOTH'||template)) throw appError(400,'Select a shift');
+            if (template&&!(actualTemplate?countRoles:transferRoles).includes(req.user.role)) {
+                throw appError(403,'This template is unavailable for your role');
             }
             if (actualTemplate) await declaredName(req.user,id,day,shift,req.get('X-HVI-Declaration'));
-            const chosenShifts = shift==='BOTH'?shifts:[shift];
-            const heading = actualTemplate?['Stock #','Barcode','Description','Actual (Pcs)']:template?['Stock #','Barcode','Description','On-hand (Pcs)','Price (SRP)','Actual Cost','Total Price (SRP)']:
-                ['Stock #','Barcode','Description','Counted by','Actual (Pcs)',...(showSystem?['System (Pcs)']:[]),'Variance'];
-            const workbook = XLSX.utils.book_new();
-            const exported = new Map();
-            for (const name of chosenShifts) {
+            const heading = actualTemplate?['Stock #','Barcode','Description','Actual (Pcs)']:template?
+                ['Stock #','Barcode','Description','On-hand (Pcs)','Price (SRP)','Actual Cost','Total Price (SRP)']:
+                ['Stock #','Barcode','Description','Counted by','Actual (Pcs)','System (Pcs)','Variance','Actual value (PHP)'];
+            const sheets = (shift==='BOTH'?shifts:[shift]).map(name=>{
                 const rows = result.rows.filter(row=>row.shift===name);
                 const data = rows.map(row=>{
                     const product = [String(row.sku??''),String(row.master_barcode??''),row.product_name];
                     return actualTemplate ? [...product,null] : template ? [...product,null,null,null,null] :
-                        [...product,row.counted_by,row.actual,...(showSystem?[row.system_count]:[]),showSystem?row.variance:row.variance_status];
+                        [...product,row.counted_by,row.actual,row.system_count,row.variance,
+                            row.actual_value==null?null:Number(row.actual_value)];
                 });
-                const worksheet = XLSX.utils.aoa_to_sheet([heading,...data]);
-                if (!template) for (const [index,row] of rows.entries()) {
-                    if (row.variance==null) continue;
-                    const address = XLSX.utils.encode_cell({r:index+1,c:heading.length-1});
-                    worksheet[address].z = '[Blue]0;[Red]-0;0';
+                if (!template) data.push(['','','Total actual value','','','','',
+                    rows[0]?.shift_actual_value==null?null:Number(rows[0].shift_actual_value)]);
+                if (!template && Number(rows[0]?.missing_cost_count)>0) {
+                    data.push(['','',rows[0].missing_cost_count+' counted items have no landed cost']);
                 }
-                XLSX.utils.book_append_sheet(workbook,worksheet,name);
-                exported.set(name,rows.length);
-            }
-            const filename = 'NEMS_'+(template?(actualTemplate?'Actual_Template':'System_Template'):'Counts')+'_'+day+'_'+shift+'.xlsx';
-            const buffer = XLSX.write(workbook,{type:'buffer',bookType:'xlsx'});
+                return {name,heading,data,count:rows.length,template};
+            });
+            const filename = 'NEMS_'+(template?(actualTemplate?'Actual_Template':'System_Template'):'Counts')+'_'+day+'_'+shift+'.'+format;
+            const {buffer,contentType} = await require('./nems-hvi-download').build(format,sheets,{store:selected.store_name||id,day,
+                title:template?(actualTemplate?'Actual count template':'System count template'):'Counts report'});
             await transaction(async c=>{
-                for (const [name,count] of exported) {
-                    await recordFile(c,req.user,id,day,name,template?'TEMPLATE':'EXPORT',filename,count);
+                for (const sheet of sheets) {
+                    await recordFile(c,req.user,id,day,sheet.name,template?'TEMPLATE':'EXPORT',filename,sheet.count);
                 }
             });
-            res.set({'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                'Content-Disposition':'attachment; filename="'+filename+'"'});
+            res.set({'Content-Type':contentType,'Content-Disposition':'attachment; filename="'+filename+'"'});
             return res.send(buffer);
         }
-        res.json({rows:result.rows,showSystem,canEdit:countRoles.includes(req.user.role),canEditSystem:countRoles.includes(req.user.role),canSave:result.rowCount>0,canImport:transferRoles.includes(req.user.role),canExport:req.user.role!=='HEAD',store:selected});
+        res.json({rows:result.rows,showSystem,canEdit:countRoles.includes(req.user.role),canEditSystem:countRoles.includes(req.user.role),canSave:result.rowCount>0,canImport:transferRoles.includes(req.user.role),downloadFormats:downloadFormats(req.user.role),store:selected});
     });
 
     async function saveCounts(req,body,imported=null) {

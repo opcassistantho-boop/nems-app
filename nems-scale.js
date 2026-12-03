@@ -229,7 +229,7 @@ async function buildMonitoringExport(req){
                 directory = await fs.promises.mkdtemp(path.join(os.tmpdir(),'nems-export-'));
                 const filename = path.join(directory,'monitoring.xlsx');
                 await new Promise((resolve,reject)=>{
-                    const worker=new Worker(__filename,{workerData:{nemsExport:true,filename,...(Array.isArray(payload)?{sheets:payload}:payload)},resourceLimits:{maxOldGenerationSizeMb:192}});
+                    const worker=new Worker(__filename,{workerData:{nemsExport:true,filename,...(Array.isArray(payload)?{sheets:payload}:payload)},resourceLimits:{maxOldGenerationSizeMb:64}});
                     const timer=setTimeout(async()=>{
                         reject(new Error('Export exceeded its processing time limit. Try again later.'));
                         void worker.terminate().catch(()=>{});
@@ -240,7 +240,13 @@ async function buildMonitoringExport(req){
                         if(result.ok) resolve();
                         else reject(Object.assign(new Error(result.message),{code:result.code,status:result.status}));
                     });
-                    worker.once('error',error=>{clearTimeout(timer);reject(error);});
+                    worker.once('error',error=>{
+                        clearTimeout(timer);
+                        if (error.code==='ERR_WORKER_OUT_OF_MEMORY') {
+                            error.message='Export reached the worker memory limit on this service.';
+                        }
+                        reject(error);
+                    });
                     worker.once('exit',code=>{clearTimeout(timer);reject(new Error('Export worker exited before completing (code '+code+').'));});
                 });
                 job.filename=filename;
