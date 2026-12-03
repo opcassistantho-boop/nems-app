@@ -117,7 +117,21 @@ async function buildMonitoringExport(req){
                 exportArgs.push(search);
                 categoryCondition += ` AND POSITION(LOWER($${exportArgs.length}::text) IN LOWER(CONCAT_WS(' ',m.store_name,m.sku,m.product_name,m.supplier)))>0`;
             }
-            const monitoring = sheet('Monitoring');
+            const bySupplier = req.query.layout === 'supplier';
+            const occupied = new Set(['monitoring','late or locked task entries','permanent archive','history']);
+            function supplierTab(supplier) {
+                let name = String(supplier??'').replace(/[\\/:?*\[\]\x00-\x1f]/g,' ').trim();
+                name = name.slice(0,31).replace(/^'+|'+$/g,'').trim() || 'No supplier';
+                let tab = name;
+                for (let number=2;occupied.has(tab.toLowerCase());number++) {
+                    const suffix = ' ('+number+')';
+                    tab = name.slice(0,31-suffix.length)+suffix;
+                }
+                occupied.add(tab.toLowerCase());
+                return tab;
+            }
+            let monitoring = bySupplier?null:sheet('Monitoring');
+            let currentSupplier;
             const latePath = path.join(path.dirname(workerData.filename),'late.jsonl');
             const batchSize = 500;
             async function* readBatches(sql,args) {
@@ -132,7 +146,7 @@ async function buildMonitoringExport(req){
             const monitoringSQL = `SELECT *
                 FROM (${scopedMonitoringSQL(req.user)}) m
                 WHERE ${scope.sql}${supplierCondition}${categoryCondition}
-                ORDER BY store_name, expiration_date, monitoring_id, store_email, product_id, slot`;
+                ORDER BY ${bySupplier?'m.supplier COLLATE "C", ':''}store_name, expiration_date, monitoring_id, store_email, product_id, slot`;
             for await (const rows of readBatches(monitoringSQL,exportArgs)) {
                 const enrichedRows = await enrichMonitoring(pool, rows);
                 const filteredRows = categories.length ? enrichedRows.filter(record => categories.includes(expiryCategory(record.expiration_date))) : enrichedRows;
@@ -169,12 +183,17 @@ async function buildMonitoringExport(req){
                     'Days Overdue': Math.max(0, -expiryDays(record.expiration_date)),
                     ...(req.user.role === 'ADMIN' ? {'ACTION / REMARKS': record.action_remarks || ''} : {})
                     };
+                    if (bySupplier && (!monitoring || currentSupplier!==record.supplier)) {
+                        monitoring?.close();
+                        currentSupplier = record.supplier;
+                        monitoring = sheet(supplierTab(currentSupplier));
+                    }
                     monitoring.write(item);
                     if (includeLate && item['Excluded Task IDs']) lateRecords.push(JSON.stringify(item));
                 }
                 if (lateRecords.length) await fs.promises.appendFile(latePath,lateRecords.join('\n')+'\n');
             }
-            monitoring.close();
+            (monitoring||sheet('Monitoring')).close();
             if (includeLate) {
                 const late = sheet('Late or Locked Task Entries');
                 if (fs.existsSync(latePath)) {

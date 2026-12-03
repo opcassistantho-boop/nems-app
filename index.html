@@ -638,8 +638,13 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
                 <label><input type="checkbox" class="monitor-export-category" value="LATER"> LATER (over 6 months)</label>
             </div>
             </div>
+            <label for="monitorDownloadLayout">Worksheet layout</label>
+            <select id="monitorDownloadLayout">
+                <option value="monitoring">One Monitoring sheet</option>
+                <option value="supplier">One sheet per supplier</option>
+            </select>
             <fieldset style="margin:12px 0">
-                <legend>Additional sheets</legend>
+                <legend>Optional sheets</legend>
                 <label><input id="monitorDownloadLate" type="checkbox"> Late or Locked Task Entries (review copy)</label>
                 <label><input id="monitorDownloadArchive" type="checkbox"> Permanent Archive</label>
             </fieldset>
@@ -2149,6 +2154,7 @@ async function downloadMonitoring(allSupplierCategory = null) {
             const suppliers = Array.from(el('monitorExportSuppliers').querySelectorAll('input.monitor-export-supplier:checked'));
             suppliers.forEach(input => params.append('supplier', input.value));
         }
+        if (allSupplierCategory===null && el('monitorDownloadLayout').value==='supplier') params.set('layout','supplier');
         params.set('include_late', allSupplierCategory===null&&el('monitorDownloadLate').checked?'1':'0');
         params.set('include_archive', allSupplierCategory===null&&el('monitorDownloadArchive').checked?'1':'0');
         const exportUrl = '/api/export/monitoring' + (params.toString() ? '?' + params.toString() : '');
