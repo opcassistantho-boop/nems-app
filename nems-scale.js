@@ -117,6 +117,13 @@ async function buildMonitoringExport(req){
                 exportArgs.push(search);
                 categoryCondition += ` AND POSITION(LOWER($${exportArgs.length}::text) IN LOWER(CONCAT_WS(' ',m.store_name,m.sku,m.product_name,m.supplier)))>0`;
             }
+            const allowedColumns = ["Encoding Source", "My Task Inclusion", "Task Reminder", "Excluded Task IDs", "Monitoring Saved At", "Store", "Supplier", "SKU", "Product", "Barcode", "Retail Price", "Expiration Date", "Quantity (Pieces)", "Category", "Updated By", "Product Status", "Employee Full Name", "Store Remarks", "AS Validation", "Validated By", "Validation Remarks", "Validated At", "Days Remaining", "Days Overdue"];
+            if (req.user.role==='ADMIN') allowedColumns.push('ACTION / REMARKS');
+            const requested = req.query.column==null?allowedColumns:[].concat(req.query.column);
+            if (!requested.length || requested.some(column=>!allowedColumns.includes(column))) {
+                throw appError(400,'Select valid Monitoring columns.');
+            }
+            const selectedColumns = allowedColumns.filter(column=>requested.includes(column));
             const bySupplier = req.query.layout === 'supplier';
             const occupied = new Set(['monitoring','late or locked task entries','permanent archive','history']);
             function supplierTab(supplier) {
@@ -188,7 +195,7 @@ async function buildMonitoringExport(req){
                         currentSupplier = record.supplier;
                         monitoring = sheet(supplierTab(currentSupplier));
                     }
-                    monitoring.write(item);
+                    monitoring.write(Object.fromEntries(selectedColumns.map(column=>[column,item[column]])));
                     if (includeLate && item['Excluded Task IDs']) lateRecords.push(JSON.stringify(item));
                 }
                 if (lateRecords.length) await fs.promises.appendFile(latePath,lateRecords.join('\n')+'\n');

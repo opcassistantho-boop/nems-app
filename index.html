@@ -569,7 +569,7 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
                 Refresh
             </button>
  
-            <button id="monitorDownloadButton" onclick="el('monitorDownloadDialog').showModal()">
+            <button id="monitorDownloadButton" onclick="openMonitoringDownload()">
                 Download Excel
             </button>
         </div>
@@ -644,12 +644,18 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
                 <option value="supplier">One sheet per supplier</option>
             </select>
             <fieldset style="margin:12px 0">
+                <legend>Monitoring columns</legend>
+                <button type="button" class="secondary small" onclick="setMonitoringDownloadColumns(true)">Select all</button>
+                <button type="button" class="secondary small" onclick="setMonitoringDownloadColumns(false)">Basic columns</button>
+                <div id="monitorDownloadColumns" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:6px;margin-top:8px"></div>
+            </fieldset>
+            <fieldset style="margin:12px 0">
                 <legend>Optional sheets</legend>
                 <label><input id="monitorDownloadLate" type="checkbox"> Late or Locked Task Entries (review copy)</label>
                 <label><input id="monitorDownloadArchive" type="checkbox"> Permanent Archive</label>
             </fieldset>
             <div class="row">
-                <button type="button" onclick="el('monitorDownloadDialog').close();downloadMonitoring()">Download Excel</button>
+                <button type="button" onclick="downloadMonitoring()">Download Excel</button>
                 <button type="button" class="secondary" onclick="el('monitorDownloadDialog').close()">Cancel</button>
             </div>
         </dialog>
@@ -2132,6 +2138,34 @@ function setMonitoringExportCategories(checked) {
     });
 }
  
+const monitoringDownloadColumns = ["Encoding Source", "My Task Inclusion", "Task Reminder", "Excluded Task IDs", "Monitoring Saved At", "Store", "Supplier", "SKU", "Product", "Barcode", "Retail Price", "Expiration Date", "Quantity (Pieces)", "Category", "Updated By", "Product Status", "Employee Full Name", "Store Remarks", "AS Validation", "Validated By", "Validation Remarks", "Validated At", "Days Remaining", "Days Overdue"];
+const basicMonitoringColumns = new Set(['Store','Supplier','SKU','Product','Expiration Date','Quantity (Pieces)']);
+
+function openMonitoringDownload() {
+    const host = el('monitorDownloadColumns');
+    const role = currentUser?.role;
+    if (host.dataset.role!==role) {
+        host.dataset.role = role;
+        const columns = role==='ADMIN'?[...monitoringDownloadColumns,'ACTION / REMARKS']:monitoringDownloadColumns;
+        host.replaceChildren(...columns.map(column=>{
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.value = column;
+            input.checked = true;
+            label.append(input,' '+column);
+            return label;
+        }));
+    }
+    el('monitorDownloadDialog').showModal();
+}
+
+function setMonitoringDownloadColumns(all) {
+    for (const input of el('monitorDownloadColumns').querySelectorAll('input')) {
+        input.checked = all || basicMonitoringColumns.has(input.value);
+    }
+}
+
 async function downloadMonitoring(allSupplierCategory = null) {
     const button=el('monitorDownloadButton');
     if(button?.disabled)return;if(button)button.disabled=true;
@@ -2153,6 +2187,18 @@ async function downloadMonitoring(allSupplierCategory = null) {
             });
             const suppliers = Array.from(el('monitorExportSuppliers').querySelectorAll('input.monitor-export-supplier:checked'));
             suppliers.forEach(input => params.append('supplier', input.value));
+        }
+        if (allSupplierCategory===null) {
+            const columns = [...el('monitorDownloadColumns').querySelectorAll('input')];
+            const selected = columns.filter(input=>input.checked);
+            if (!selected.length) {
+                alert('Select at least one Monitoring column.');
+                return;
+            }
+            if (selected.length<columns.length) {
+                for (const input of selected) params.append('column',input.value);
+            }
+            el('monitorDownloadDialog').close();
         }
         if (allSupplierCategory===null && el('monitorDownloadLayout').value==='supplier') params.set('layout','supplier');
         params.set('include_late', allSupplierCategory===null&&el('monitorDownloadLate').checked?'1':'0');
