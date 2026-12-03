@@ -3120,7 +3120,7 @@ app.get('/api/exports/:id/download',authenticate,secureRoute(async(req,res)=>{
     const j=scaleServices.getJob(req.user,req.params.id);
     if(j.state!=='READY')throw appError(409,'Export is not ready');
     if(exportScopeKey(await accessibleStores(pool,req.user))!==j.scope)throw appError(409,'Store access changed. Generate a fresh export.');
-    res.set({'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="NEMS_Monitoring.xlsx"','Cache-Control':'no-store'});res.send(j.buffer);
+    res.set({'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="NEMS_Monitoring.xlsx"','Cache-Control':'no-store'});res.sendFile(j.filename);
 }));
 
 const highValue = require('./nems-high-value')({app,pool,authenticate,secureRoute,transaction,appError,accessibleStores,businessDate,notify});

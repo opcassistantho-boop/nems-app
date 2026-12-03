@@ -13,7 +13,7 @@ const systemImportHeaders = {
     sku:['stock','stockno','stocknumber','sku'],
     barcode:['barcode','masterbarcode'],
     description:['description','productname','itemdescription'],
-    quantity:['onhandpcs','onhandpc','onhandpieces','onhand'],
+    quantity:['onhandpcs','onhandpc','onhandpieces','onhand','actualpcs'],
     status:['status','itemstatus','productstatus','activestatus']
 };
 function systemImportHeader(row) {
@@ -258,13 +258,55 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         res.json({saved:true});
     });
 
+    const actualRoles = ['STORE', ...managers];
+    let declarationsReady;
+    function ensureDeclarations() {
+        declarationsReady ??= pool.query(`CREATE TABLE IF NOT EXISTS public.nems_hv_declarations (
+            id uuid PRIMARY KEY, actor text NOT NULL, store_id bigint NOT NULL,
+            inventory_date date NOT NULL, shift text NOT NULL, full_name text NOT NULL,
+            version integer NOT NULL, accepted_at timestamptz NOT NULL DEFAULT now()
+        )`).catch(error=>{ declarationsReady = undefined; throw error; });
+        return declarationsReady;
+    }
+
+    route('post','/declaration',async(req,res)=>{
+        if (!actualRoles.includes(req.user.role)) throw appError(403,'Actual count entry is unavailable for this role');
+        const {store_id,date,shift,accepted,full_name} = req.body || {};
+        const id = validateId(store_id), day = inventoryDate(date);
+        const name = typeof full_name==='string'?full_name.trim():'';
+        if (!shifts.includes(shift)||accepted!==true||!name||name.length>120) {
+            throw appError(400,'Enter your full name and accept the declaration for this shift.');
+        }
+        await store(pool,req.user,id);
+        await ensureDeclarations();
+        const declaration = require('node:crypto').randomUUID();
+        await pool.query(`INSERT INTO public.nems_hv_declarations
+            (id,actor,store_id,inventory_date,shift,full_name,version) VALUES ($1,$2,$3,$4,$5,$6,1)`,
+            [declaration,req.user.email,id,day,shift,name]);
+        res.json({declaration,full_name:name});
+    });
+
+    async function declaredName(user,id,day,shift,declaration) {
+        if (typeof declaration!=='string'||!(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(declaration))) {
+            throw appError(403,'Accept the declaration and enter your full name first.');
+        }
+        await ensureDeclarations();
+        const {rows} = await pool.query(`SELECT full_name FROM public.nems_hv_declarations
+            WHERE id=$1 AND actor=$2 AND store_id=$3 AND inventory_date=$4 AND shift=$5 AND version=1`,
+            [declaration,user.email,id,day,shift]);
+        if (!rows.length) throw appError(403,'Accept the declaration for this store, date and shift.');
+        return rows[0].full_name;
+    }
+
     route('post','/import-system',async(req,res)=>{
-        if (!transferRoles.includes(req.user.role)) throw appError(403,'System-count import is unavailable for this role');
         const params = req.body || {};
+        const actual = params.field==='actual';
+        if (!(actual?actualRoles:transferRoles).includes(req.user.role)) throw appError(403,'Count import is unavailable for this role');
         const id = validateId(params.store_id);
         const day = inventoryDate(params.date);
         if (!shifts.includes(params.shift)) throw appError(400,'Select Opening or Closing');
         const selected = await store(pool,req.user,id);
+        if (actual) await declaredName(req.user,id,day,params.shift,params.declaration);
         const {rows:catalog} = await pool.query(`SELECT p.product_id,p.sku,p.master_barcode,p.product_name
             FROM (${expectedProducts}) expected JOIN public.products p USING(product_id)
             WHERE $3 OR EXISTS (SELECT 1 FROM public.nems_hv_days WHERE inventory_date=$1 AND store_id=$2)`,
@@ -303,6 +345,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             const sku = String(cell(row,'sku')??'').trim();
             const barcode = String(cell(row,'barcode')??'').trim();
             if (!sku&&!barcode) continue;
+            if (actual && (cell(row,'quantity')==null || String(cell(row,'quantity')).trim()==='')) continue;
             const status = column(cell(row,'status'));
             if (status && !['a','active'].includes(status)) { inactive++; continue; }
             const description = normalizedDescription(cell(row,'description'));
@@ -340,7 +383,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             if (JSON.stringify(confirmed)!==JSON.stringify(params.preview_counts)) {
                 throw appError(409,'The product matches changed. Preview the workbook again.');
             }
-            await saveCounts(req,{store_id:id,date:day,shift:params.shift,counts},{filename,key:params.import_key});
+            await saveCounts(req,{store_id:id,date:day,shift:params.shift,counts,field:params.field,declaration:params.declaration},{filename,key:params.import_key});
             return res.json({saved:true,row_count:counts.length});
         }
         res.json({counts,issues:issues.slice(0,30),issue_count:issues.length,ignored,inactive});
@@ -350,7 +393,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         const id = validateId(req.query.store);
         const day = inventoryDate(req.query.date);
         const selected = await store(pool,req.user,id);
-        const showSystem = req.user.role!=='STORE';
+        const showSystem = true;
         const result = await pool.query(`SELECT p.product_id,p.sku,p.product_name,p.master_barcode,shift.name AS shift,
             c.actual,c.counted_by,CASE WHEN $3 THEN c.system_count END AS system_count,
             CASE WHEN $3 THEN c.actual-c.system_count END AS variance,
@@ -364,13 +407,15 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             ORDER BY p.product_name,p.product_id,shift.name DESC`,[day,id,showSystem,selected.inventory_status==='ACTIVE']);
         if (req.query.format==='xlsx') {
             const shift = req.query.shift;
-            const template = req.query.template==='1';
+            const template = ['1','actual'].includes(req.query.template);
             if (!shifts.includes(shift) && (shift!=='BOTH'||template)) throw appError(400,'Select a shift');
-            if (req.user.role==='HEAD'||(template&&!transferRoles.includes(req.user.role))) {
+            const actualTemplate = req.query.template==='actual';
+            if (req.user.role==='HEAD'||(template&&!(actualTemplate?actualRoles:transferRoles).includes(req.user.role))) {
                 throw appError(403,'This download is unavailable for this role');
             }
+            if (actualTemplate) await declaredName(req.user,id,day,shift,req.get('X-HVI-Declaration'));
             const chosenShifts = shift==='BOTH'?shifts:[shift];
-            const heading = template?['Stock #','Barcode','Description','On-hand (Pcs)','Price (SRP)','Actual Cost','Total Price (SRP)']:
+            const heading = actualTemplate?['Stock #','Barcode','Description','Actual (Pcs)']:template?['Stock #','Barcode','Description','On-hand (Pcs)','Price (SRP)','Actual Cost','Total Price (SRP)']:
                 ['Stock #','Barcode','Description','Counted by','Actual (Pcs)',...(showSystem?['System (Pcs)']:[]),'Variance'];
             const workbook = XLSX.utils.book_new();
             const exported = new Map();
@@ -378,13 +423,19 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
                 const rows = result.rows.filter(row=>row.shift===name);
                 const data = rows.map(row=>{
                     const product = [String(row.sku??''),String(row.master_barcode??''),row.product_name];
-                    return template ? [...product,null,null,null,null] :
+                    return actualTemplate ? [...product,null] : template ? [...product,null,null,null,null] :
                         [...product,row.counted_by,row.actual,...(showSystem?[row.system_count]:[]),showSystem?row.variance:row.variance_status];
                 });
-                XLSX.utils.book_append_sheet(workbook,XLSX.utils.aoa_to_sheet([heading,...data]),name);
+                const worksheet = XLSX.utils.aoa_to_sheet([heading,...data]);
+                if (!template) for (const [index,row] of rows.entries()) {
+                    if (row.variance==null) continue;
+                    const address = XLSX.utils.encode_cell({r:index+1,c:heading.length-1});
+                    worksheet[address].z = '[Blue]0;[Red]-0;0';
+                }
+                XLSX.utils.book_append_sheet(workbook,worksheet,name);
                 exported.set(name,rows.length);
             }
-            const filename = 'NEMS_'+(template?'System_Template':'Counts')+'_'+day+'_'+shift+'.xlsx';
+            const filename = 'NEMS_'+(template?(actualTemplate?'Actual_Template':'System_Template'):'Counts')+'_'+day+'_'+shift+'.xlsx';
             const buffer = XLSX.write(workbook,{type:'buffer',bookType:'xlsx'});
             await transaction(async c=>{
                 for (const [name,count] of exported) {
@@ -395,16 +446,17 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
                 'Content-Disposition':'attachment; filename="'+filename+'"'});
             return res.send(buffer);
         }
-        res.json({rows:result.rows,showSystem,canEdit:!showSystem||managers.includes(req.user.role),canSave:result.rowCount>0,canImport:transferRoles.includes(req.user.role),canExport:req.user.role!=='HEAD',store:selected});
+        res.json({rows:result.rows,showSystem,canEdit:actualRoles.includes(req.user.role),canEditSystem:managers.includes(req.user.role),canSave:result.rowCount>0,canImport:transferRoles.includes(req.user.role),canExport:req.user.role!=='HEAD',store:selected});
     });
 
     async function saveCounts(req,body,imported=null) {
-        const {store_id,date,shift,counts,counted_by} = body || {};
+        const {store_id,date,shift,counts,declaration} = body || {};
         const id = validateId(store_id);
         const day = inventoryDate(date);
-        const actual = req.user.role==='STORE';
+        const actual = body.field==='actual'||req.user.role==='STORE';
+        if (actual&&!actualRoles.includes(req.user.role)) throw appError(403,'Actual count entry is unavailable for this role');
         if (!actual && !(imported?transferRoles:managers).includes(req.user.role)) throw appError(403,'Count entry is unavailable for this role');
-        const leader = actual ? String(counted_by||'').trim() : null;
+        const leader = actual ? await declaredName(req.user,id,day,shift,declaration) : null;
         if (!shifts.includes(shift) || !Array.isArray(counts) || !counts.length || counts.length>500 ||
             (actual && (!leader || leader.length>120))) throw appError(400,'Choose a shift and enter counts and the shift leader name where required');
         const values = new Map();

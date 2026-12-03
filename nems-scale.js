@@ -1,17 +1,43 @@
 'use strict';
-// No new npm packages. xlsx is already a NEMS dependency.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const crypto=require('crypto');
 const lateEncoding=require('./nems-late-encoding');
 const {Worker,isMainThread,parentPort,workerData}=require('worker_threads');
 if(!isMainThread && workerData?.nemsExport){
     void (async()=>{
-        const XLSX=require('xlsx'),book=XLSX.utils.book_new();
-        const sheets=workerData.databaseExport?await buildDatabaseExport():workerData.sheets;
-        for(const sheet of sheets)XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(sheet.rows.length?sheet.rows:[{Message:'No records'}]),sheet.name);
-        const data=XLSX.write(book,{type:'buffer',bookType:'xlsx'});
-        const bytes=Uint8Array.from(data);parentPort.postMessage(bytes,[bytes.buffer]);
+        const {WorkbookWriter} = require('exceljs').stream.xlsx;
+        const workbook = new WorkbookWriter({filename:workerData.filename,useSharedStrings:false});
+        function sheet(name) {
+            const worksheet = workbook.addWorksheet(name);
+            let keys, rowCount = 0;
+            return {
+                write(record) {
+                    if (!keys) {
+                        keys = Object.keys(record);
+                        worksheet.addRow(keys).commit();
+                    }
+                    if (++rowCount>1048575) throw new Error('Export exceeds the Excel worksheet row limit.');
+                    worksheet.addRow(keys.map(key=>record[key])).commit();
+                },
+                close() {
+                    if (!keys) worksheet.addRow(['Message']).commit();
+                    if (!keys) worksheet.addRow(['No records']).commit();
+                    worksheet.commit();
+                }
+            };
+        }
+        if (workerData.databaseExport) await buildDatabaseExport(sheet);
+        else for (const {name,rows} of workerData.sheets) {
+            const output = sheet(name);
+            for (const row of rows) output.write(row);
+            output.close();
+        }
+        await workbook.commit();
+        parentPort.postMessage(true);
     })().catch(error=>{throw error;});
-async function buildDatabaseExport(){
+async function buildDatabaseExport(sheet){
     const {Pool}=require('pg');
     const exportPool=new Pool({...require('./nems-database')(),max:1,connectionTimeoutMillis:10000,idleTimeoutMillis:1000,statement_timeout:30000,application_name:'nems-export-worker'});
     let pool;
@@ -83,78 +109,100 @@ async function buildMonitoringExport(req){
                 categoryCondition=` AND (${expiryCaseSQL('m.expiration_date','$'+(n-2)+'::date','$'+(n-1)+'::date')})=ANY($${n}::text[])`;}
 
  
-            const { rows } = await pool.query(
-                `
-                SELECT *
-                FROM (${scopedMonitoringSQL(req.user)}) m
-                WHERE ${scope.sql}${supplierCondition}${categoryCondition}
-                ORDER BY
-                    store_name,
-                    expiration_date
-                LIMIT 50001
-                `,
-                exportArgs
-            );
+            const monitoring = sheet('Monitoring');
+            const latePath = path.join(path.dirname(workerData.filename),'late.jsonl');
+            const batchSize = 500;
+            for (let offset=0;;offset+=batchSize) {
+                const { rows } = await pool.query(
+                    `
+                    SELECT *
+                    FROM (${scopedMonitoringSQL(req.user)}) m
+                    WHERE ${scope.sql}${supplierCondition}${categoryCondition}
+                    ORDER BY
+                        store_name,
+                        expiration_date,
+                        monitoring_id, store_email, product_id, slot
+                    LIMIT ${batchSize} OFFSET ${offset}
+                    `,
+                    exportArgs
+                );
  
-            if(rows.length>50000)throw appError(400,'Export exceeds 50,000 stock rows. Select fewer suppliers before exporting.');
-            const enrichedRows = await enrichMonitoring(pool, rows);
-            const filteredRows = categories.length ? enrichedRows.filter(record => categories.includes(expiryCategory(record.expiration_date))) : enrichedRows;
-            const records = filteredRows.map(record => ({
-                ...lateEncoding.columns(record),
-                Store: record.store_name,
-                Supplier: record.supplier,
-                SKU: record.sku,
-                Product: record.product_name,
-                Barcode: record.store_barcode,
-                'Retail Price': record.srp,
-                'Expiration Date':
-                    record.expiration_date
-                        ?.toISOString?.()
-                        .slice(0, 10)
-                    || String(
+                const enrichedRows = await enrichMonitoring(pool, rows);
+                const filteredRows = categories.length ? enrichedRows.filter(record => categories.includes(expiryCategory(record.expiration_date))) : enrichedRows;
+                const lateRecords = [];
+                for (const record of filteredRows) {
+                    const item = {
+                    ...lateEncoding.columns(record),
+                    Store: record.store_name,
+                    Supplier: record.supplier,
+                    SKU: record.sku,
+                    Product: record.product_name,
+                    Barcode: record.store_barcode,
+                    'Retail Price': record.srp,
+                    'Expiration Date':
                         record.expiration_date
-                    ).slice(0, 10),
-                'Quantity (Pieces)': record.quantity,
-                Category: expiryCategory(
-                    record.expiration_date
-                ),
-                'Updated By': record.updated_by,
-                'Product Status': record.product_status || 'ACTIVE',
-                'Employee Full Name': record.employee_name || '',
-                'Store Remarks': record.store_remarks || '',
-                'AS Validation': record.validation_status || '',
-                'Validated By': record.validated_by || '',
-                'Validation Remarks': record.validation_remarks || '',
-                'Validated At': record.validated_at || '',
-                'Days Remaining': expiryDays(record.expiration_date),
-                'Days Overdue': Math.max(0, -expiryDays(record.expiration_date)),
-                ...(req.user.role === 'ADMIN' ? {'ACTION / REMARKS': record.action_remarks || ''} : {})
-            }));
- 
+                            ?.toISOString?.()
+                            .slice(0, 10)
+                        || String(
+                            record.expiration_date
+                        ).slice(0, 10),
+                    'Quantity (Pieces)': record.quantity,
+                    Category: expiryCategory(
+                        record.expiration_date
+                    ),
+                    'Updated By': record.updated_by,
+                    'Product Status': record.product_status || 'ACTIVE',
+                    'Employee Full Name': record.employee_name || '',
+                    'Store Remarks': record.store_remarks || '',
+                    'AS Validation': record.validation_status || '',
+                    'Validated By': record.validated_by || '',
+                    'Validation Remarks': record.validation_remarks || '',
+                    'Validated At': record.validated_at || '',
+                    'Days Remaining': expiryDays(record.expiration_date),
+                    'Days Overdue': Math.max(0, -expiryDays(record.expiration_date)),
+                    ...(req.user.role === 'ADMIN' ? {'ACTION / REMARKS': record.action_remarks || ''} : {})
+                    };
+                    monitoring.write(item);
+                    if (item['Excluded Task IDs']) lateRecords.push(JSON.stringify(item));
+            }
+            if (lateRecords.length) await fs.promises.appendFile(latePath,lateRecords.join('\n')+'\n');
+            if (rows.length<batchSize) break;
+            }
+            monitoring.close();
+            const late = sheet('Late or Locked Task Entries');
+            if (fs.existsSync(latePath)) {
+                const lines = require('node:readline').createInterface({input:fs.createReadStream(latePath),crlfDelay:Infinity});
+                for await (const line of lines) late.write(JSON.parse(line));
+                await fs.promises.unlink(latePath);
+            }
+            late.close();
+
             const archiveScope=storeScope(req.user,'ar');
             const archiveArgs=[...archiveScope.args];let archiveConditions='';
             if(suppliers.length){archiveArgs.push(suppliers);archiveConditions+=` AND ar.product_snapshot->>'supplier_name'=ANY($${archiveArgs.length}::text[])`;}
             if(categories.length){archiveArgs.push(...expiryBounds(),categories);const n=archiveArgs.length;archiveConditions+=` AND (${expiryCaseSQL("(ar.monitoring_snapshot->>'expiration_date')::date",'$'+(n-2)+'::date','$'+(n-1)+'::date')})=ANY($${n}::text[])`;}
-            const archiveRows=(await pool.query(`SELECT ar.*,r.employee_name,r.store_remarks,r.validation_status,r.validated_by,r.validated_at,r.validation_remarks
-                FROM public.nems_expired_archive ar LEFT JOIN public.nems_expired_status_reports r ON r.report_id=ar.source_report_id
-                WHERE ${archiveScope.sql}${archiveConditions} ORDER BY ar.archived_at DESC LIMIT 50001`,archiveArgs)).rows;
-            if(archiveRows.length>50000)throw appError(400,'Export exceeds 50,000 archive rows. Contact ADMIN for a separate archive export.');
-            const archiveExport=archiveRows.filter(r=>(!suppliers.length||suppliers.includes(r.product_snapshot.supplier_name))&&(!categories.length||categories.includes(expiryCategory(r.monitoring_snapshot.expiration_date)))).map(r=>({
-                ...lateEncoding.archiveColumns(r),
-                Store:r.store_name,Supplier:r.product_snapshot.supplier_name,SKU:r.product_snapshot.sku,Product:r.product_snapshot.product_name,
-                Barcode:r.product_snapshot.master_barcode,'Retail Price':r.product_snapshot.master_srp,
-                'Expiration Date':r.monitoring_snapshot.expiration_date,'Quantity (Pieces)':r.monitoring_snapshot.quantity,
-                Category:expiryCategory(r.monitoring_snapshot.expiration_date),'Updated By':r.archived_by,
-                'Product Status':r.archive_reason,'Archive Status':r.restored_at?'RESTORED':'ARCHIVED',
-                'Employee Full Name':r.employee_name||r.monitoring_snapshot.employee_history?.at(-1)?.employee_name||'',
-                'Store Remarks':r.store_remarks||r.monitoring_snapshot.employee_history?.at(-1)?.remarks||'',
-                'AS Validation':r.validation_status||'','Validated By':r.validated_by||'','Validation Remarks':r.validation_remarks||'',
-                'Validated At':r.validated_at||'','Days Remaining':expiryDays(r.monitoring_snapshot.expiration_date),
-                'Days Overdue':Math.max(0,-expiryDays(r.monitoring_snapshot.expiration_date)),
-                'Archived At':r.archived_at,'Restored At':r.restored_at||'','Restored By':r.restored_by||'','Restoration Remarks':r.restore_remarks||''
-            }));
-
-    return [{name:'Monitoring',rows:records},{name:'Late or Locked Task Entries',rows:records.filter(r=>r['Excluded Task IDs'])},{name:'Permanent Archive',rows:archiveExport}];
+            const archive = sheet('Permanent Archive');
+            for (let offset=0;;offset+=batchSize) {
+                const archiveRows=(await pool.query(`SELECT ar.*,r.employee_name,r.store_remarks,r.validation_status,r.validated_by,r.validated_at,r.validation_remarks
+                    FROM public.nems_expired_archive ar LEFT JOIN public.nems_expired_status_reports r ON r.report_id=ar.source_report_id
+                    WHERE ${archiveScope.sql}${archiveConditions} ORDER BY ar.archived_at DESC, ar.archive_id DESC LIMIT ${batchSize} OFFSET ${offset}`,archiveArgs)).rows;
+                for (const r of archiveRows.filter(r=>(!suppliers.length||suppliers.includes(r.product_snapshot.supplier_name))&&(!categories.length||categories.includes(expiryCategory(r.monitoring_snapshot.expiration_date))))) archive.write({
+                    ...lateEncoding.archiveColumns(r),
+                    Store:r.store_name,Supplier:r.product_snapshot.supplier_name,SKU:r.product_snapshot.sku,Product:r.product_snapshot.product_name,
+                    Barcode:r.product_snapshot.master_barcode,'Retail Price':r.product_snapshot.master_srp,
+                    'Expiration Date':r.monitoring_snapshot.expiration_date,'Quantity (Pieces)':r.monitoring_snapshot.quantity,
+                    Category:expiryCategory(r.monitoring_snapshot.expiration_date),'Updated By':r.archived_by,
+                    'Product Status':r.archive_reason,'Archive Status':r.restored_at?'RESTORED':'ARCHIVED',
+                    'Employee Full Name':r.employee_name||r.monitoring_snapshot.employee_history?.at(-1)?.employee_name||'',
+                    'Store Remarks':r.store_remarks||r.monitoring_snapshot.employee_history?.at(-1)?.remarks||'',
+                    'AS Validation':r.validation_status||'','Validated By':r.validated_by||'','Validation Remarks':r.validation_remarks||'',
+                    'Validated At':r.validated_at||'','Days Remaining':expiryDays(r.monitoring_snapshot.expiration_date),
+                    'Days Overdue':Math.max(0,-expiryDays(r.monitoring_snapshot.expiration_date)),
+                    'Archived At':r.archived_at,'Restored At':r.restored_at||'','Restored By':r.restored_by||'','Restoration Remarks':r.restore_remarks||''
+                });
+                if (archiveRows.length<batchSize) break;
+            }
+            archive.close();
 }
 
 
@@ -173,17 +221,28 @@ async function buildMonitoringExport(req){
         const cleanup=()=>{for(const [id,j] of jobs)if(j.expires<Date.now()&&!['RUNNING','QUEUED'].includes(j.state))jobs.delete(id);};
         async function pump(){
             if(running)return;const job=[...jobs.values()].find(j=>j.state==='QUEUED');if(!job)return;running=true;job.state='RUNNING';
+            let directory;
             try{
                 const payload=await job.build();
-                const buffer=await new Promise((resolve,reject)=>{
-                    const worker=new Worker(__filename,{workerData:{nemsExport:true,...(Array.isArray(payload)?{sheets:payload}:payload)},resourceLimits:{maxOldGenerationSizeMb:192}});
-                    const timer=setTimeout(()=>{void worker.terminate();reject(new Error('Export timed out. Select fewer suppliers or expiry categories.'));},120000);timer.unref();
-                    worker.once('message',data=>{clearTimeout(timer);resolve(Buffer.from(data));});worker.once('error',e=>{clearTimeout(timer);reject(e.code==='ERR_WORKER_OUT_OF_MEMORY'?new Error('Export is too large for this instance. Select fewer suppliers or categories.'):e);});worker.once('exit',()=>{clearTimeout(timer);reject(new Error('Export worker stopped. Select fewer records and try again.'));});
+                directory = await fs.promises.mkdtemp(path.join(os.tmpdir(),'nems-export-'));
+                const filename = path.join(directory,'monitoring.xlsx');
+                await new Promise((resolve,reject)=>{
+                    const worker=new Worker(__filename,{workerData:{nemsExport:true,filename,...(Array.isArray(payload)?{sheets:payload}:payload)},resourceLimits:{maxOldGenerationSizeMb:192}});
+                    const timer=setTimeout(async()=>{
+                        await worker.terminate();
+                        reject(new Error('Export exceeded its processing time limit. Try again later.'));
+                    },300000);
+                    timer.unref();
+                    worker.once('message',()=>{clearTimeout(timer);resolve();});
+                    worker.once('error',error=>{clearTimeout(timer);reject(error);});
+                    worker.once('exit',()=>{clearTimeout(timer);reject(new Error('Export worker stopped before completing.'));});
                 });
-                cleanup();const stored=[...jobs.values()].reduce((n,j)=>n+(j.buffer?.length||0),0);
-                if(buffer.length>32*1024*1024||stored+buffer.length>64*1024*1024)throw new Error('Export storage is busy. Try a smaller export or retry later.');
-                job.buffer=buffer;job.state='READY';
-            }catch(e){job.state='FAILED';job.error=e.status?e.message:(/Export|export|Select|select/.test(e.message)?e.message:'Export could not be completed. Check server logs.');console.error('[NEMS export]',e.message);}
+                job.filename=filename;
+                job.state='READY';
+                const expiry = setTimeout(()=>{void fs.promises.rm(directory,{recursive:true,force:true})
+                    .catch(error=>console.error('[NEMS export cleanup]',error.message));},10*60000);
+                expiry.unref();
+            }catch(e){if(directory)await fs.promises.rm(directory,{recursive:true,force:true}).catch(()=>{});job.state='FAILED';job.error=e.status?e.message:(/Export|export|Select|select/.test(e.message)?e.message:'Export could not be completed. Check server logs.');console.error('[NEMS export]',e.message);}
             finally{job.build=null;job.expires=Date.now()+10*60000;running=false;setImmediate(()=>void pump());}
         }
         function queueExport(user,scope,build){cleanup();if([...jobs.values()].some(j=>j.owner===user.email.toLowerCase()&&['QUEUED','RUNNING'].includes(j.state)))throw Object.assign(new Error('Your previous export is still running. Wait for it to finish.'),{status:409});if([...jobs.values()].filter(j=>['QUEUED','RUNNING'].includes(j.state)).length>=4)throw Object.assign(new Error('Export queue is busy. Please try again shortly.'),{status:429});
