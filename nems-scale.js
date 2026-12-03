@@ -45,14 +45,13 @@ async function buildDatabaseExport(sheet){
     let pool;
     const storeScope=(user,alias='m')=>workerData.scopes[alias];
     const scopedMonitoringSQL=()=>workerData.monitoringSQL;
-function businessDate() {
-    return new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-}
+const exportDate = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const exportDateUTC = Date.parse(exportDate+'T00:00:00Z');
 function dateKey(v) { return v instanceof Date ? v.toISOString().slice(0,10) : String(v || '').slice(0,10); }
-function expiryDays(v) { return Math.round((Date.parse(dateKey(v)+'T00:00:00Z')-Date.parse(businessDate()+'T00:00:00Z'))/86400000); }
+function expiryDays(v) { return Math.round((Date.parse(dateKey(v)+'T00:00:00Z')-exportDateUTC)/86400000); }
 function appError(status,message) { const e=new Error(message); e.status=status; return e; }
 function expiryCategory(date) {
-    const today = new Date(businessDate() + "T00:00:00Z");
+    const today = new Date(exportDateUTC);
     const todayUTC = today.getTime();
     const expiration = new Date(date);
     const expiryUTC = Date.UTC(expiration.getUTCFullYear(), expiration.getUTCMonth(), expiration.getUTCDate());
@@ -69,7 +68,7 @@ function expiryCategory(date) {
     return expiryUTC <= sixMonthLimit ? 'ORANGE' : 'LATER';
 }
  
-function expiryBounds(){const today=businessDate(),d=new Date(today+'T00:00:00Z'),six=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+6,1));six.setUTCDate(Math.min(d.getUTCDate(),new Date(Date.UTC(six.getUTCFullYear(),six.getUTCMonth()+1,0)).getUTCDate()));return [today,six.toISOString().slice(0,10)];}
+function expiryBounds(){const today=exportDate,d=new Date(today+'T00:00:00Z'),six=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+6,1));six.setUTCDate(Math.min(d.getUTCDate(),new Date(Date.UTC(six.getUTCFullYear(),six.getUTCMonth()+1,0)).getUTCDate()));return [today,six.toISOString().slice(0,10)];}
 function expiryCaseSQL(column,today,six){return `CASE WHEN ${column}<${today} THEN 'EXPIRED' WHEN ${column}<=${today}+30 THEN 'RED' WHEN ${column}<=${today}+60 THEN 'BLUE' WHEN ${column}<=${today}+90 THEN 'GREEN' WHEN ${column}<=${six} THEN 'ORANGE' ELSE 'LATER' END`;}
 async function enrichMonitoring(client,rows) {
     if(!rows.length)return rows;
@@ -114,21 +113,20 @@ async function buildMonitoringExport(req){
             const monitoring = sheet('Monitoring');
             const latePath = path.join(path.dirname(workerData.filename),'late.jsonl');
             const batchSize = 500;
-            for (let offset=0;;offset+=batchSize) {
-                const { rows } = await pool.query(
-                    `
-                    SELECT *
-                    FROM (${scopedMonitoringSQL(req.user)}) m
-                    WHERE ${scope.sql}${supplierCondition}${categoryCondition}
-                    ORDER BY
-                        store_name,
-                        expiration_date,
-                        monitoring_id, store_email, product_id, slot
-                    LIMIT ${batchSize} OFFSET ${offset}
-                    `,
-                    exportArgs
-                );
- 
+            async function* readBatches(sql,args) {
+                await pool.query('DECLARE nems_export NO SCROLL CURSOR FOR '+sql,args);
+                while (true) {
+                    const {rows} = await pool.query('FETCH FORWARD '+batchSize+' FROM nems_export');
+                    if (rows.length) yield rows;
+                    if (rows.length<batchSize) break;
+                }
+                await pool.query('CLOSE nems_export');
+            }
+            const monitoringSQL = `SELECT *
+                FROM (${scopedMonitoringSQL(req.user)}) m
+                WHERE ${scope.sql}${supplierCondition}${categoryCondition}
+                ORDER BY store_name, expiration_date, monitoring_id, store_email, product_id, slot`;
+            for await (const rows of readBatches(monitoringSQL,exportArgs)) {
                 const enrichedRows = await enrichMonitoring(pool, rows);
                 const filteredRows = categories.length ? enrichedRows.filter(record => categories.includes(expiryCategory(record.expiration_date))) : enrichedRows;
                 const lateRecords = [];
@@ -166,9 +164,8 @@ async function buildMonitoringExport(req){
                     };
                     monitoring.write(item);
                     if (item['Excluded Task IDs']) lateRecords.push(JSON.stringify(item));
-            }
-            if (lateRecords.length) await fs.promises.appendFile(latePath,lateRecords.join('\n')+'\n');
-            if (rows.length<batchSize) break;
+                }
+                if (lateRecords.length) await fs.promises.appendFile(latePath,lateRecords.join('\n')+'\n');
             }
             monitoring.close();
             const late = sheet('Late or Locked Task Entries');
@@ -184,10 +181,10 @@ async function buildMonitoringExport(req){
             if(suppliers.length){archiveArgs.push(suppliers);archiveConditions+=` AND ar.product_snapshot->>'supplier_name'=ANY($${archiveArgs.length}::text[])`;}
             if(categories.length){archiveArgs.push(...expiryBounds(),categories);const n=archiveArgs.length;archiveConditions+=` AND (${expiryCaseSQL("(ar.monitoring_snapshot->>'expiration_date')::date",'$'+(n-2)+'::date','$'+(n-1)+'::date')})=ANY($${n}::text[])`;}
             const archive = sheet('Permanent Archive');
-            for (let offset=0;;offset+=batchSize) {
-                const archiveRows=(await pool.query(`SELECT ar.*,r.employee_name,r.store_remarks,r.validation_status,r.validated_by,r.validated_at,r.validation_remarks
-                    FROM public.nems_expired_archive ar LEFT JOIN public.nems_expired_status_reports r ON r.report_id=ar.source_report_id
-                    WHERE ${archiveScope.sql}${archiveConditions} ORDER BY ar.archived_at DESC, ar.archive_id DESC LIMIT ${batchSize} OFFSET ${offset}`,archiveArgs)).rows;
+            const archiveSQL = `SELECT ar.*,r.employee_name,r.store_remarks,r.validation_status,r.validated_by,r.validated_at,r.validation_remarks
+                FROM public.nems_expired_archive ar LEFT JOIN public.nems_expired_status_reports r ON r.report_id=ar.source_report_id
+                WHERE ${archiveScope.sql}${archiveConditions} ORDER BY ar.archived_at DESC, ar.archive_id DESC`;
+            for await (const archiveRows of readBatches(archiveSQL,archiveArgs)) {
                 for (const r of archiveRows.filter(r=>(!suppliers.length||suppliers.includes(r.product_snapshot.supplier_name))&&(!categories.length||categories.includes(expiryCategory(r.monitoring_snapshot.expiration_date))))) archive.write({
                     ...lateEncoding.archiveColumns(r),
                     Store:r.store_name,Supplier:r.product_snapshot.supplier_name,SKU:r.product_snapshot.sku,Product:r.product_snapshot.product_name,
@@ -202,7 +199,6 @@ async function buildMonitoringExport(req){
                     'Days Overdue':Math.max(0,-expiryDays(r.monitoring_snapshot.expiration_date)),
                     'Archived At':r.archived_at,'Restored At':r.restored_at||'','Restored By':r.restored_by||'','Restoration Remarks':r.restore_remarks||''
                 });
-                if (archiveRows.length<batchSize) break;
             }
             archive.close();
 }
