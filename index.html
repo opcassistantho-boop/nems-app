@@ -2130,17 +2130,27 @@ async function downloadMonitoring(allSupplierCategory = null) {
         }
         const job = await api('/api/export/monitoring' + (params.toString() ? '?' + params.toString() : ''));
         showMessage('Excel export queued. You can continue working while it is prepared.');
+        async function fetchQueuedExport(path) {
+            for (let attempt=0;;attempt++) {
+                if(currentUser?.email!==owner)throw new Error('Sign in again to download the export.');
+                try { return await api(path); }
+                catch (error) {
+                    if (error.message!=='Authentication unavailable' || attempt>=2) throw error;
+                    await new Promise(resolve=>setTimeout(resolve,2000*(attempt+1)));
+                }
+            }
+        }
         const deadline=Date.now()+10*60000;let status;
         while(Date.now()<deadline){
             if(currentUser?.email!==owner)return;
             await new Promise(resolve=>setTimeout(resolve,document.hidden?10000:2000));
             if(document.hidden)continue;
-            status=await api('/api/exports/'+job.job_id);
+            status=await fetchQueuedExport('/api/exports/'+job.job_id);
             if(status.state==='FAILED')throw new Error(status.error||'Export failed');
             if(status.state==='READY')break;
         }
         if(status?.state!=='READY')throw new Error('Export wait expired. Generate the export again.');
-        const response=await api('/api/exports/'+job.job_id+'/download');
+        const response=await fetchQueuedExport('/api/exports/'+job.job_id+'/download');
  
         const blob = await response.blob();
         const url = URL.createObjectURL(blob);
@@ -5510,12 +5520,12 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         countsPanel.innerHTML = '<div class="row" style="gap:8px;flex-wrap:wrap">'+
             (data.canImport?'<button type="button" id="hvUpload">Upload System Excel</button>':'')+
             (data.canExport?'<button type="button" id="hvExport">Download Excel</button>':'')+'</div>'+
-            (body.length?table(headings,body):'')+
             shown.map(shift=>'<div class="row" style="gap:8px;flex-wrap:wrap">'+
                 (data.canEditSystem&&body.length?'<button type="button" id="hvSystem'+shift+'">Save '+shiftLabels[shift]+' System counts</button>':'')+
                 (edit?(editing.shifts[shift]?'<button type="button" id="hvSave'+shift+'">Save '+shiftLabels[shift]+' Actual counts</button>':
                     '<button type="button" id="hvStart'+shift+'">Encode '+shiftLabels[shift]+' Actual</button>')+
-                    '<button type="button" id="hvActualExcel'+shift+'">'+shiftLabels[shift]+' Actual Excel</button>':'')+'</div>').join('');
+                    '<button type="button" id="hvActualExcel'+shift+'">Upload / Download '+shiftLabels[shift]+' Actual Excel</button>':'')+'</div>').join('')+
+            (body.length?table(headings,body):'');
         for (const [id,value] of drafts) {
             const input = el(id);
             if (input && countsPanel.contains(input)) input.value = value;

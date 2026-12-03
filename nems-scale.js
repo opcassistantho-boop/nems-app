@@ -35,8 +35,10 @@ if(!isMainThread && workerData?.nemsExport){
             output.close();
         }
         await workbook.commit();
-        parentPort.postMessage(true);
-    })().catch(error=>{throw error;});
+        parentPort.postMessage({ok:true});
+    })().catch(error=>{
+        parentPort.postMessage({ok:false,message:error.message,code:error.code,status:error.status});
+    });
 async function buildDatabaseExport(sheet){
     const {Pool}=require('pg');
     const exportPool=new Pool({...require('./nems-database')(),max:1,connectionTimeoutMillis:10000,idleTimeoutMillis:1000,statement_timeout:30000,application_name:'nems-export-worker'});
@@ -229,20 +231,24 @@ async function buildMonitoringExport(req){
                 await new Promise((resolve,reject)=>{
                     const worker=new Worker(__filename,{workerData:{nemsExport:true,filename,...(Array.isArray(payload)?{sheets:payload}:payload)},resourceLimits:{maxOldGenerationSizeMb:192}});
                     const timer=setTimeout(async()=>{
-                        await worker.terminate();
                         reject(new Error('Export exceeded its processing time limit. Try again later.'));
+                        void worker.terminate().catch(()=>{});
                     },300000);
                     timer.unref();
-                    worker.once('message',()=>{clearTimeout(timer);resolve();});
+                    worker.once('message',result=>{
+                        clearTimeout(timer);
+                        if(result.ok) resolve();
+                        else reject(Object.assign(new Error(result.message),{code:result.code,status:result.status}));
+                    });
                     worker.once('error',error=>{clearTimeout(timer);reject(error);});
-                    worker.once('exit',()=>{clearTimeout(timer);reject(new Error('Export worker stopped before completing.'));});
+                    worker.once('exit',code=>{clearTimeout(timer);reject(new Error('Export worker exited before completing (code '+code+').'));});
                 });
                 job.filename=filename;
                 job.state='READY';
                 const expiry = setTimeout(()=>{void fs.promises.rm(directory,{recursive:true,force:true})
                     .catch(error=>console.error('[NEMS export cleanup]',error.message));},10*60000);
                 expiry.unref();
-            }catch(e){if(directory)await fs.promises.rm(directory,{recursive:true,force:true}).catch(()=>{});job.state='FAILED';job.error=e.status?e.message:(/Export|export|Select|select/.test(e.message)?e.message:'Export could not be completed. Check server logs.');console.error('[NEMS export]',e.message);}
+            }catch(e){if(directory)await fs.promises.rm(directory,{recursive:true,force:true}).catch(()=>{});job.state='FAILED';job.error=e.status?e.message:(/Export|export|Select|select/.test(e.message)?e.message:'Export could not be completed. Check server logs.');console.error('[NEMS export]',e.code||'',e.message);}
             finally{job.build=null;job.expires=Date.now()+10*60000;running=false;setImmediate(()=>void pump());}
         }
         function queueExport(user,scope,build){cleanup();if([...jobs.values()].some(j=>j.owner===user.email.toLowerCase()&&['QUEUED','RUNNING'].includes(j.state)))throw Object.assign(new Error('Your previous export is still running. Wait for it to finish.'),{status:409});if([...jobs.values()].filter(j=>['QUEUED','RUNNING'].includes(j.state)).length>=4)throw Object.assign(new Error('Export queue is busy. Please try again shortly.'),{status:429});
