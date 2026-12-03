@@ -5499,10 +5499,10 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
             shift,accepted:el('hvWaiverAccepted').checked,full_name:el('hvWaiverName').value});
     }
 
-    function varianceCell(value) {
+    function varianceCell(value,format=String) {
         if (value==null) return cell('');
         const color = Number(value)<0?'#b91c1c':Number(value)>0?'#1d4ed8':'inherit';
-        return '<td style="color:'+color+';font-weight:600">'+e(value)+'</td>';
+        return '<td style="color:'+color+';font-weight:600">'+e(format(value))+'</td>';
     }
 
     async function loadCounts(active,drafts=[],editing={}) {
@@ -5531,10 +5531,10 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                 e(shiftLabels[shift]+' '+(field==='actual'?'Actual':'System')+' for '+row.product_name)+'" value="'+e(row[field])+'"></td>';
         }
         const headings = ['Stock #','Barcode','Description',...shown.flatMap(shift=>
-            ['System','Actual','Variance','Counted by','Actual Value'].map(label=>shiftLabels[shift]+' '+label))];
+            ['System','Actual','Variance','Counted by','Variance Value'].map(label=>shiftLabels[shift]+' '+label))];
         const body = [...byProduct.values()].map(row=>'<tr>'+[row.product.sku,row.product.master_barcode,row.product.product_name].map(cell).join('')+
             shown.map(shift=>countCell(row[shift],shift,'system_count')+countCell(row[shift],shift,'actual')+
-                varianceCell(row[shift]?.variance)+cell(row[shift]?.counted_by)+cell(hviMoney(row[shift]?.actual_value))).join('')+'</tr>');
+                varianceCell(row[shift]?.variance)+cell(row[shift]?.counted_by)+varianceCell(row[shift]?.variance_value,hviMoney)).join('')+'</tr>');
         const countActions = shown.map(shift=>
             (data.canEditSystem&&body.length?'<button type="button" id="hvSystem'+shift+'">Save '+shiftLabels[shift]+' System</button>':'')+
             (edit?(editing.shifts[shift]?'<button type="button" id="hvSave'+shift+'">Save '+shiftLabels[shift]+' Actual</button>':
@@ -5550,8 +5550,8 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         const totals = shown.map(shift=>{
             const row = data.rows.find(row=>row.shift===shift);
             const missing = Number(row?.missing_cost_count)||0;
-            return '<div><strong>'+shiftLabels[shift]+' total actual value</strong> '+e(hviMoney(row?.shift_actual_value)||'—')+
-                (missing?' <small>('+missing+' counted items missing landed cost)</small>':'')+'</div>';
+            return '<div><strong>'+shiftLabels[shift]+' total variance value</strong> '+e(hviMoney(row?.shift_variance_value)||'—')+
+                (missing?' <small>('+missing+' items with a variance missing landed cost)</small>':'')+'</div>';
         }).join('');
         countsPanel.innerHTML = (body.length?totals:'')+actionGroup('Enter counts',countActions)+actionGroup('Files',excelActions)+
             (body.length?table(headings,body):'');

@@ -403,9 +403,9 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         const showSystem = true;
         const result = await pool.query(`SELECT p.product_id,p.sku,p.product_name,p.master_barcode,shift.name AS shift,
             c.actual,c.counted_by,
-            ROUND(c.actual * p.landed_cost::numeric,2) AS actual_value,
-            SUM(ROUND(c.actual * p.landed_cost::numeric,2)) OVER (PARTITION BY shift.name) AS shift_actual_value,
-            COUNT(*) FILTER (WHERE c.actual IS NOT NULL AND p.landed_cost IS NULL) OVER (PARTITION BY shift.name) AS missing_cost_count,
+            CASE WHEN c.actual=c.system_count THEN 0 ELSE ROUND((c.actual-c.system_count) * p.landed_cost::numeric,2) END AS variance_value,
+            SUM(CASE WHEN c.actual=c.system_count THEN 0 ELSE ROUND((c.actual-c.system_count) * p.landed_cost::numeric,2) END) OVER (PARTITION BY shift.name) AS shift_variance_value,
+            COUNT(*) FILTER (WHERE c.actual-c.system_count <> 0 AND p.landed_cost IS NULL) OVER (PARTITION BY shift.name) AS missing_cost_count,
             CASE WHEN $3 THEN c.system_count END AS system_count,
             CASE WHEN $3 THEN c.actual-c.system_count END AS variance,
             CASE WHEN c.actual<c.system_count THEN 'Short' WHEN c.actual>c.system_count THEN 'Over'
@@ -430,19 +430,19 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             if (actualTemplate) await declaredName(req.user,id,day,shift,req.get('X-HVI-Declaration'));
             const heading = actualTemplate?['Stock #','Barcode','Description','Actual (Pcs)']:template?
                 ['Stock #','Barcode','Description','On-hand (Pcs)','Price (SRP)','Actual Cost','Total Price (SRP)']:
-                ['Stock #','Barcode','Description','Counted by','Actual (Pcs)','System (Pcs)','Variance','Actual value (PHP)'];
+                ['Stock #','Barcode','Description','Counted by','Actual (Pcs)','System (Pcs)','Variance','Variance value (PHP)'];
             const sheets = (shift==='BOTH'?shifts:[shift]).map(name=>{
                 const rows = result.rows.filter(row=>row.shift===name);
                 const data = rows.map(row=>{
                     const product = [String(row.sku??''),String(row.master_barcode??''),row.product_name];
                     return actualTemplate ? [...product,null] : template ? [...product,null,null,null,null] :
                         [...product,row.counted_by,row.actual,row.system_count,row.variance,
-                            row.actual_value==null?null:Number(row.actual_value)];
+                            row.variance_value==null?null:Number(row.variance_value)];
                 });
-                if (!template) data.push(['','','Total actual value','','','','',
-                    rows[0]?.shift_actual_value==null?null:Number(rows[0].shift_actual_value)]);
+                if (!template) data.push(['','','Total variance value','','','','',
+                    rows[0]?.shift_variance_value==null?null:Number(rows[0].shift_variance_value)]);
                 if (!template && Number(rows[0]?.missing_cost_count)>0) {
-                    data.push(['','',rows[0].missing_cost_count+' counted items have no landed cost']);
+                    data.push(['','',rows[0].missing_cost_count+' items with a variance have no landed cost']);
                 }
                 return {name,heading,data,count:rows.length,template};
             });

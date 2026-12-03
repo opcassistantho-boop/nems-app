@@ -4,13 +4,13 @@ const XLSX = require('xlsx');
 
 function display(value,column) {
     if (value==null) return '';
-    return column==='Actual value (PHP)'
+    return column==='Variance value (PHP)'
         ? value.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})
         : String(value);
 }
 
 function color(value,column) {
-    if (column==='Variance') {
+    if (column==='Variance'||column==='Variance value (PHP)') {
         if (value<0) return 'B91C1C';
         if (value>0) return '1D4ED8';
     }
@@ -89,7 +89,7 @@ async function build(format,sheets,metadata) {
     for (const sheet of sheets) {
         const worksheet = XLSX.utils.aoa_to_sheet([sheet.heading,...sheet.data]);
         if (!sheet.template) for (const [index,values] of sheet.data.entries()) {
-            for (const [column,numberFormat] of [[6,'[Blue]0;[Red]-0;0'],[7,'#,##0.00']]) {
+            for (const [column,numberFormat] of [[6,'[Blue]0;[Red]-0;0'],[7,'[Blue]#,##0.00;[Red]-#,##0.00;0.00']]) {
                 if (values[column]==null) continue;
                 worksheet[XLSX.utils.encode_cell({r:index+1,c:column})].z = numberFormat;
             }
