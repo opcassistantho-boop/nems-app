@@ -2722,6 +2722,13 @@ function importFingerprint(rows) {return require('crypto').createHash('sha256').
 app.post('/api/admin/import/preview',authenticate,adminOnly,secureRoute(async(req,res)=>{
     const type=req.body.import_type,fields=IMPORT_FIELDS[type];
     if(!fields)throw appError(400,'Choose PRODUCTS or SUPPLIERS');
+    const rawSuffixes = req.body.hidden_suffixes ?? '';
+    if (typeof rawSuffixes !== 'string' || rawSuffixes.length > 250) throw appError(400,'Invalid product suffix list.');
+    const codes = rawSuffixes.split(',').map(code=>code.trim().replace(/^-/,'').toUpperCase()).filter(Boolean);
+    if (codes.some(code=>!/^\w{1,12}$/.test(code) || code.includes('_'))) {
+        throw appError(400,'Enter comma-separated suffix codes using letters and numbers.');
+    }
+    const visibilitySuffixes = ['RG', ...codes];
     const filename=requiredText(req.body.filename,255),base64=req.body.file_base64;
     if(!filename||typeof base64!=='string'||base64.length>5600000||!/^[-\w .()]+\.(xlsx|csv)$/i.test(filename))throw appError(400,'Supply an XLSX or CSV file up to 4 MB');
     const buffer=Buffer.from(base64,'base64');if(!buffer.length||buffer.length>4*1024*1024)throw appError(400,'Invalid file size');
@@ -2864,7 +2871,9 @@ app.post('/api/admin/import/preview',authenticate,adminOnly,secureRoute(async(re
         const action=!current?'NEW':changed.length?'CHANGED':'UNCHANGED';
         if(current)seenIds.add(String(current[idField]));
         seen.add(key);
-        changes.push({row:i+1,id:current?.[idField]||null,action,fields:current?changed:Object.keys(values),warnings,before:current,after:final});
+        const visibility = type==='PRODUCTS' ? require('./nems-task-review').visibilityCandidate(final.product_name, visibilitySuffixes) : null;
+        if (visibility) visibility.suggestedVisible = !visibility.defaultHidden && final.store_task_visible===true;
+        changes.push({row:i+1,id:current?.[idField]||null,action,fields:current?changed:Object.keys(values),warnings,before:current,after:final,visibility});
         }catch(error){
             // Validation is read-only. Report every affected row; never issue a commit token for partial data.
             if(![400,409].includes(error.status)&&![400,409].includes(error.statusCode))throw error;
@@ -2885,6 +2894,23 @@ app.post('/api/admin/import/confirm',authenticate,adminOnly,secureRoute(async(re
     const token=req.body.preview_token,p=importPreviews.get(token);
     if(!p||p.expires<Date.now()||p.owner!==req.user.email)throw appError(409,'Preview expired or unavailable. Generate a fresh preview.');
     if(req.body.confirm!==true)throw appError(400,'Explicit confirmation required');
+    const reviewRows = new Map(p.changes.filter(ch=>ch.visibility).map(ch=>[String(ch.row),ch]));
+    const decisions = req.body.visibility_decisions ?? {};
+    if (typeof decisions !== 'object' || Array.isArray(decisions) ||
+        Object.keys(decisions).length !== reviewRows.size ||
+        Object.entries(decisions).some(([row,visible])=>!reviewRows.has(row)||typeof visible!=='boolean')) {
+        throw appError(400,'Review and confirm visibility for every flagged product.');
+    }
+    const changes = p.changes.map(ch=>{
+        if (!ch.visibility) return ch;
+        const visible = decisions[ch.row];
+        const fields = ch.fields.filter(field=>field!=='store_task_visible');
+        if (!ch.before || ch.before.store_task_visible!==visible) {
+            fields.push('store_task_visible');
+        }
+        return {...ch, fields, action:!ch.before?'NEW':fields.length?'CHANGED':'UNCHANGED',
+            after:{...ch.after,store_task_visible:visible}};
+    });
     // Consume before awaiting, preventing two confirmations on this process.
     importPreviews.delete(token);
     const result=await transaction(async c=>{
@@ -2896,7 +2922,7 @@ app.post('/api/admin/import/confirm',authenticate,adminOnly,secureRoute(async(re
         const barcodes=(await c.query('SELECT product_id,barcode FROM public.nems_product_barcodes ORDER BY barcode_id')).rows;
         if(importFingerprint(rows)!==p.fingerprint||importFingerprint(suppliers)!==p.supplierFingerprint||importFingerprint(barcodes)!==p.barcodeFingerprint)throw appError(409,'Master data changed after preview. Generate and review a fresh preview.');
         let added=0,updated=0,unchanged=0;
-        for(const ch of p.changes){
+        for(const ch of changes){
             if(ch.action==='UNCHANGED'){unchanged++;continue;}
             const fields=ch.fields.filter(f=>IMPORT_FIELDS[p.type].includes(f));
             const args=fields.map(f=>ch.after[f]);
@@ -2908,7 +2934,7 @@ app.post('/api/admin/import/confirm',authenticate,adminOnly,secureRoute(async(re
             }
         }
         const audit=(await c.query(`INSERT INTO public.nems_import_history(import_type,imported_by,filename,added_count,updated_count,unchanged_count,changes)
-            VALUES($1,$2,$3,$4,$5,$6,$7::jsonb) RETURNING import_id`,[p.type,req.user.email,p.filename,added,updated,unchanged,JSON.stringify(p.changes)])).rows[0];
+            VALUES($1,$2,$3,$4,$5,$6,$7::jsonb) RETURNING import_id`,[p.type,req.user.email,p.filename,added,updated,unchanged,JSON.stringify(changes)])).rows[0];
         return {added,updated,unchanged,import_id:audit.import_id};
     }).catch(error=>{
         if (error.code==='40001' || error.code==='40P01') {

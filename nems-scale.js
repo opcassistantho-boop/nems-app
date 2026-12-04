@@ -153,6 +153,8 @@ async function buildMonitoringExport(req){
             const monitoringSQL = `SELECT *
                 FROM (${scopedMonitoringSQL(req.user)}) m
                 WHERE ${scope.sql}${supplierCondition}${categoryCondition}
+                  AND NOT EXISTS (SELECT 1 FROM public.products hidden_product
+                      WHERE hidden_product.product_id=m.product_id AND hidden_product.store_task_visible IS FALSE)
                 ORDER BY ${bySupplier?'m.supplier COLLATE "C", ':''}store_name, expiration_date, monitoring_id, store_email, product_id, slot`;
             for await (const rows of readBatches(monitoringSQL,exportArgs)) {
                 const enrichedRows = await enrichMonitoring(pool, rows);
@@ -224,7 +226,10 @@ async function buildMonitoringExport(req){
             const archive = sheet('Permanent Archive');
             const archiveSQL = `SELECT ar.*,r.employee_name,r.store_remarks,r.validation_status,r.validated_by,r.validated_at,r.validation_remarks
                 FROM public.nems_expired_archive ar LEFT JOIN public.nems_expired_status_reports r ON r.report_id=ar.source_report_id
-                WHERE ${archiveScope.sql}${archiveConditions} ORDER BY ar.archived_at DESC, ar.archive_id DESC`;
+                WHERE ${archiveScope.sql}${archiveConditions}
+                  AND NOT EXISTS (SELECT 1 FROM public.products hidden_product
+                      WHERE hidden_product.product_id=ar.product_id AND hidden_product.store_task_visible IS FALSE)
+                ORDER BY ar.archived_at DESC, ar.archive_id DESC`;
             for await (const archiveRows of readBatches(archiveSQL,archiveArgs)) {
                 for (const r of archiveRows.filter(r=>(!suppliers.length||suppliers.includes(r.product_snapshot.supplier_name))&&(!categories.length||categories.includes(expiryCategory(r.monitoring_snapshot.expiration_date))))) archive.write({
                     ...lateEncoding.archiveColumns(r),

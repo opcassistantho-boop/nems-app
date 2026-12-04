@@ -4,6 +4,18 @@ const fault=(status,message)=>Object.assign(new Error(message),{status});
 const normalize=v=>String(v||'').normalize('NFKC').trim().replace(/\s+/g,' ').toUpperCase();
 const barcode=v=>normalize(v).replace(/\s+/g,'');
 const possiblePack=name=>/(?:[x×]\s*\d+)|(?:^|[^a-z0-9])(?:case|cs|box|carton|ctn|pack|pk)(?=$|[^a-z])/i.test(String(name||''));
+function visibilityCandidate(name, suffixes = ['RG']) {
+    const suffix = [...String(name).matchAll(/-\s*([a-z0-9]{1,12})(?![a-z0-9])/gi)]
+        .map(match=>match[1].toUpperCase()).find(code=>suffixes.includes(code));
+    if (suffix) return {reason:'-'+suffix, defaultHidden:true};
+    if (/(?:case|carton)\s*\d+|(?:^|[^a-z0-9])(?:cs|case|box|carton|ctn)(?=$|[^a-z])/i.test(name)) {
+        return {reason:'Case / box label', defaultHidden:true};
+    }
+    if (possiblePack(name)) {
+        return {reason:'Possible retail pack', defaultHidden:false};
+    }
+    return null;
+}
 const idsOf=raw=>{
  if(!Array.isArray(raw)||!raw.length||raw.length>500)throw fault(400,'Choose 1-500 suppliers');
  const ids=[...new Set(raw.map(Number))];if(ids.some(v=>!Number.isSafeInteger(v)||v<1))throw fault(400,'Invalid supplier IDs');return ids.sort((a,b)=>a-b);
@@ -72,4 +84,4 @@ function register({app,pool,authenticate,adminOnly,secureRoute,accessibleStores}
   return `${row.subject}\n\nStore: ${tasks[0].store_name}\n${tasks.length} monitoring task(s) were assigned together.\n\n${lines.join('\n\n')}\n\nOpen NEMS > My Task. Confirm actual quantities and expiration dates, or NO STOCK. Save each item, then Submit the task before its deadline. Check the pack description; do not encode case quantities as pieces.\nhttps://nems-app.onrender.com/`;
  }};
 }
-module.exports={analyze,possiblePack,applyReview,queueBatch,register,idsOf};
+module.exports={analyze,possiblePack,visibilityCandidate,applyReview,queueBatch,register,idsOf};

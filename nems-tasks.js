@@ -927,10 +927,10 @@ module.exports = function registerTaskRoutes({
                 WHERE p.status = 'ACTIVE'
                 ORDER BY p.supplier_name, p.product_name, p.product_id
             `);
-            const explicitCase = /(?:case|carton)\s*\d+|(?:^|[^a-z0-9])(?:case|cs|box|carton|ctn)(?=$|[^a-z])/i;
-            const products = rows.map(product => ({
-                ...product, case_label: explicitCase.test(product.product_name)
-            })).filter(product => product.case_label || taskReview.possiblePack(product.product_name));
+            const products = rows.flatMap(product => {
+                const review = taskReview.visibilityCandidate(product.product_name);
+                return review ? [{...product, case_label:review.defaultHidden}] : [];
+            });
             return res.json({products});
         } catch (error) { return handleError(res, error, 'Could not load case and pack candidates'); }
     });
