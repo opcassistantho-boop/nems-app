@@ -5647,7 +5647,10 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         }
         const name = shiftLabels[shift]+' Actual';
         if (!await ask('Check '+name,'Are all entered '+name+' counts accurate?') || !active()) return false;
-        return await ask('Finalize '+name,'Save these Actual counts?') && active();
+        const message = currentUser.role === 'STORE'
+            ? 'Save permanently? After saving, you cannot edit these Actual counts.'
+            : 'Save permanently?';
+        return await ask('Finalize '+name,message) && active();
     }
 
     function varianceCell(value,format=String) {
