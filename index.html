@@ -5733,8 +5733,16 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                 const invalid = inputs.find(input=>!input.validity.valid);
                 if (invalid) throw new Error(invalid.getAttribute('aria-label') + ' — enter a whole number from 0 to 2,147,483,647.');
                 const actual = field==='actual';
-                const missing = actual && inputs.find(input=>input.value==='');
-                if (missing) throw new Error(missing.getAttribute('aria-label') + ' is blank. Enter the count, or 0 for zero stock.');
+                if (actual) {
+                    const missing = inputs.filter(input=>input.value==='');
+                    if (missing.length === 1) {
+                        throw new Error(missing[0].getAttribute('aria-label') + ' is blank. Enter the count, or 0 for zero stock.');
+                    }
+                    if (missing.length > 1) {
+                        throw new Error(missing.length + ' ' + shiftLabels[shift] +
+                            ' Actual counts are blank. Fill in all blank counts. Enter 0 for items with no stock.');
+                    }
+                }
                 const counts = inputs.filter(input=>input.value!==''&&(actual||input.value!==input.defaultValue))
                     .map(input=>({product_id:input.dataset.hvProduct,value:Number(input.value)}));
                 if (!counts.length) throw new Error(shiftLabels[shift] + ' — enter or change at least one count before saving.');
