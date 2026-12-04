@@ -638,6 +638,17 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
                 <label><input type="checkbox" class="monitor-export-category" value="LATER"> LATER (over 6 months)</label>
             </div>
             </div>
+            <fieldset style="margin:12px 0">
+                <legend>Stores</legend>
+                <label><input type="checkbox" id="monitorExportAllStores" checked
+                    onchange="el('monitorExportStoreChoices').hidden=this.checked"> All accessible stores</label>
+                <div id="monitorExportStoreChoices" hidden>
+                    <label for="monitorExportStoreSearch">Search stores</label>
+                    <input type="search" id="monitorExportStoreSearch" oninput="filterMonitoringExportStores()">
+                    <p id="monitorExportStoreStatus" role="status"></p>
+                    <div id="monitorExportStores" style="max-height:180px;overflow:auto"></div>
+                </div>
+            </fieldset>
             <label for="monitorDownloadLayout">Worksheet layout</label>
             <select id="monitorDownloadLayout">
                 <option value="monitoring">One Monitoring sheet</option>
@@ -2180,7 +2191,14 @@ function setMonitoringExportCategories(checked) {
 const monitoringDownloadColumns = ["Encoding Source", "My Task Inclusion", "Task Reminder", "Excluded Task IDs", "Monitoring Saved At", "Store", "Supplier", "SKU", "Product", "Barcode", "Retail Price", "Expiration Date", "Quantity (Pieces)", "Category", "Updated By", "Product Status", "Employee Full Name", "Store Remarks", "AS Validation", "Validated By", "Validation Remarks", "Validated At", "Days Remaining", "Days Overdue"];
 const basicMonitoringColumns = new Set(['Store','Supplier','SKU','Product','Expiration Date','Quantity (Pieces)']);
 
-function openMonitoringDownload() {
+function filterMonitoringExportStores() {
+    const search = el('monitorExportStoreSearch').value.trim().toLowerCase();
+    for (const label of el('monitorExportStores').children) {
+        label.hidden = !label.textContent.toLowerCase().includes(search);
+    }
+}
+
+async function openMonitoringDownload() {
     const host = el('monitorDownloadColumns');
     const role = currentUser?.role;
     if (host.dataset.role!==role) {
@@ -2196,7 +2214,32 @@ function openMonitoringDownload() {
             return label;
         }));
     }
-    el('monitorDownloadDialog').showModal();
+    const owner = currentUser?.email;
+    const dialog = el('monitorDownloadDialog');
+    const storeList = el('monitorExportStores');
+    const status = el('monitorExportStoreStatus');
+    el('monitorExportAllStores').checked = true;
+    el('monitorExportStoreChoices').hidden = true;
+    el('monitorExportStoreSearch').value = '';
+    storeList.replaceChildren();
+    status.textContent = 'Loading stores…';
+    dialog.showModal();
+    try {
+        const stores = await api('/api/export/monitoring/stores');
+        if (currentUser?.email!==owner || !dialog.open) return;
+        storeList.replaceChildren(...stores.map(store=>{
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.value = store.store_id;
+            label.append(input,' '+store.store_name);
+            return label;
+        }));
+        status.textContent = stores.length ? '' : 'No accessible stores found.';
+        filterMonitoringExportStores();
+    } catch (error) {
+        if (currentUser?.email===owner && dialog.open) status.textContent = error.message;
+    }
 }
 
 function setMonitoringDownloadColumns(all) {
@@ -2228,6 +2271,11 @@ async function downloadMonitoring(allSupplierCategory = null) {
             suppliers.forEach(input => params.append('supplier', input.value));
         }
         if (allSupplierCategory===null) {
+            if (!el('monitorExportAllStores').checked) {
+                const selectedStores = el('monitorExportStores').querySelectorAll('input:checked');
+                if (!selectedStores.length) throw new Error('Select at least one store, or choose All accessible stores.');
+                for (const input of selectedStores) params.append('store',input.value);
+            }
             const columns = [...el('monitorDownloadColumns').querySelectorAll('input')];
             const selected = columns.filter(input=>input.checked);
             if (!selected.length) {

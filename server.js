@@ -1268,10 +1268,34 @@ app.post('/api/admin/monitoring/dispose-task-expired', authenticate, adminOnly, 
 // EXPORT MONITORING TO EXCEL
 // ==========================================
  
+app.get('/api/export/monitoring/stores',authenticate,secureRoute(async(req,res)=>{
+    const stores = await accessibleStores(pool,req.user);
+    res.json(stores.filter(store=>cleanEmail(store.store_email))
+        .map(({store_id,store_name})=>({store_id,store_name})));
+}));
+
 app.get('/api/export/monitoring',authenticate,secureRoute(async(req,res)=>{
     const user={...req.user},query={...req.query};
-    const scope=exportScopeKey(await accessibleStores(pool,user));
-    const job=scaleServices.queueExport(user,scope,async()=>({databaseExport:true,request:{user,query},monitoringSQL:scopedMonitoringSQL(user),scopes:{m:storeScope(user),ar:storeScope(user,'ar')}}));
+    const stores = await accessibleStores(pool,user);
+    const selectedIds = query.store == null ? [] : [].concat(query.store);
+    if (selectedIds.length > 500 || selectedIds.some(id=>typeof id!=='string'||!/^\d+$/.test(id))) {
+        throw appError(400,'Invalid store selection.');
+    }
+    const storeEmails = new Map(stores.map(store=>[String(store.store_id),cleanEmail(store.store_email)]));
+    const selectedEmails = [...new Set(selectedIds.map(id=>storeEmails.get(id)))];
+    if (selectedEmails.some(email=>!email)) {
+        throw appError(403,'A selected store is outside your authorized assignments or has no email.');
+    }
+    const exportStoreScope = alias => {
+        const scope = storeScope(user,alias);
+        if (!selectedEmails.length) return scope;
+        return {
+            sql: `(${scope.sql}) AND LOWER(TRIM(${alias}.store_email)) = ANY($${scope.args.length+1}::text[])`,
+            args: [...scope.args,selectedEmails]
+        };
+    };
+    const scope=exportScopeKey(stores);
+    const job=scaleServices.queueExport(user,scope,async()=>({databaseExport:true,request:{user,query},monitoringSQL:scopedMonitoringSQL(user),scopes:{m:exportStoreScope('m'),ar:exportStoreScope('ar')}}));
     res.status(202).json(job);
 }));
 // ==========================================
