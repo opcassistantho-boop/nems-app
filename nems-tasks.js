@@ -921,18 +921,53 @@ module.exports = function registerTaskRoutes({
             const {rows} = await pool.query(`
                 SELECT p.product_id, p.sku, p.product_name, p.supplier_name,
                        p.master_barcode, p.store_task_visible,
-                       (SELECT MIN(s.supplier_id) FROM public.suppliers s
-                        WHERE LOWER(TRIM(s.supplier_name)) = LOWER(TRIM(p.supplier_name))) AS supplier_id
+                       s.supplier_id
                 FROM public.products p
+                LEFT JOIN (
+                    SELECT LOWER(TRIM(supplier_name)) AS supplier_key, MIN(supplier_id) AS supplier_id
+                    FROM public.suppliers GROUP BY LOWER(TRIM(supplier_name))
+                ) s ON s.supplier_key = LOWER(TRIM(p.supplier_name))
                 WHERE p.status = 'ACTIVE'
                 ORDER BY p.supplier_name, p.product_name, p.product_id
             `);
             const products = rows.flatMap(product => {
                 const review = taskReview.visibilityCandidate(product.product_name);
-                return review ? [{...product, case_label:review.defaultHidden}] : [];
+                return review ? [{...product, case_label:review.defaultHidden,review_reason:review.reason}] : [];
             });
             return res.json({products});
         } catch (error) { return handleError(res, error, 'Could not load case and pack candidates'); }
+    });
+
+    app.patch('/api/admin/case-products/hide', authenticate, adminOnly, async (req, res) => {
+        const ids = req.body?.product_ids;
+        if (!Array.isArray(ids) || !ids.length || ids.length > 3000 || ids.some(id=>!positiveId(id))) {
+            return fail(res, 400, 'Select 1–3000 case candidates to hide.');
+        }
+        const uniqueIds = [...new Set(ids.map(Number))];
+        let client;
+        try {
+            client = await pool.connect();
+            await client.query('BEGIN');
+            const {rows} = await client.query(`
+                SELECT product_id, product_name, store_task_visible FROM public.products
+                WHERE product_id = ANY($1::integer[]) AND status = 'ACTIVE'
+                ORDER BY product_id FOR UPDATE
+            `, [uniqueIds]);
+            if (rows.length !== uniqueIds.length || rows.some(row=>
+                !row.store_task_visible || !taskReview.visibilityCandidate(row.product_name)?.defaultHidden)) {
+                await client.query('ROLLBACK');
+                return fail(res, 409, 'Some selected products changed. Reopen case review and select them again.');
+            }
+            await client.query(`
+                UPDATE public.products SET store_task_visible = FALSE
+                WHERE product_id = ANY($1::integer[])
+            `, [uniqueIds]);
+            await client.query('COMMIT');
+            res.json({updated:uniqueIds.length});
+        } catch (error) {
+            if (client) await client.query('ROLLBACK').catch(()=>{});
+            return handleError(res, error, 'Could not hide selected cases');
+        } finally { if (client) client.release(); }
     });
 
     // ADMIN: Review visible and hidden products for an assigned supplier.

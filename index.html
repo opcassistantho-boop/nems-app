@@ -4665,10 +4665,12 @@ async function nemsOpenCaseReview() {
     dialog.innerHTML = `<h2 id="nemsCaseReviewTitle">Review cases and packs</h2>
         <p>Check the exact SKU and barcode before hiding a shipping case. Keep retail packs visible. Product names are review clues.</p>
         <label>Search supplier, SKU, product or barcode <input type="search" data-case-search></label>
-        <label><input type="checkbox" data-case-packs> Include other packs (such as X12 or X24)</label>
+        <label><input type="checkbox" data-case-packs> Include other packs and unfamiliar suffixes</label>
+        <button type="button" data-case-select>Check displayed hide suggestions</button>
+        <button type="button" data-case-bulk>Hide checked</button>
         <p role="status" data-case-status></p>
         <div class="tablewrap" style="max-height:50vh;overflow:auto"><table>
-            <thead><tr><th>Supplier</th><th>SKU</th><th>Product</th><th>Barcode</th><th>Store visibility</th><th>Decision</th></tr></thead>
+            <thead><tr><th>Supplier</th><th>SKU</th><th>Product</th><th>Barcode</th><th>Review reason</th><th>Store visibility</th><th>Decision</th></tr></thead>
             <tbody></tbody></table></div>
         <form method="dialog"><button type="submit" class="secondary">Close</button></form>`;
     const body = dialog.querySelector('tbody');
@@ -4677,23 +4679,72 @@ async function nemsOpenCaseReview() {
     const status = dialog.querySelector('[data-case-status]');
     const owner = currentUser.email;
     let products = [];
+    let matching = [];
     let busy = false;
+    const checked = new Set();
+    const bulk = dialog.querySelector('[data-case-bulk]');
+    const selectSuggestions = dialog.querySelector('[data-case-select]');
+
+    function updateBulk() {
+        bulk.disabled = busy || !checked.size;
+        bulk.textContent = checked.size ? `Hide checked (${checked.size})` : 'Hide checked';
+    }
 
     function render() {
         const term = search.value.trim().toLowerCase();
-        const matching = products.filter(product => (includePacks.checked || product.case_label) &&
+        matching = products.filter(product => (includePacks.checked || product.case_label) &&
             [product.supplier_name, product.sku, product.product_name, product.master_barcode]
                 .some(value => String(value ?? '').toLowerCase().includes(term)));
         status.textContent = `${matching.length} matching product(s)`;
         body.innerHTML = matching.map(product => `<tr>
             <td>${escapeHtml(product.supplier_name || '')}</td><td>${escapeHtml(product.sku || '')}</td>
             <td>${escapeHtml(product.product_name || '')}</td><td>${escapeHtml(product.master_barcode || '')}</td>
+            <td>${escapeHtml(product.review_reason)}</td>
             <td>${product.store_task_visible ? 'Visible' : 'Hidden'}</td>
-            <td>${product.supplier_id ? `<button type="button" class="small secondary"
+            <td>${product.case_label && product.store_task_visible ? `<label>
+                <input type="checkbox" data-case-check="${Number(product.product_id)}"
+                    ${checked.has(String(product.product_id))?'checked':''}> Check to hide</label>` : ''}
+            ${product.supplier_id ? `<button type="button" class="small secondary"
                 data-case-id="${Number(product.product_id)}" data-case-visible="${!product.store_task_visible}">
                 ${product.store_task_visible ? 'Hide' : 'Approve visibility'}</button>` : 'Assign a supplier first'}</td>
-            </tr>`).join('') || '<tr><td colspan="6">No matching products.</td></tr>';
+            </tr>`).join('') || '<tr><td colspan="7">No matching products.</td></tr>';
+        updateBulk();
     }
+
+    selectSuggestions.onclick = () => {
+        for (const item of matching) {
+            if (item.case_label && item.store_task_visible) checked.add(String(item.product_id));
+        }
+        render();
+    };
+    body.addEventListener('change',event=>{
+        const input = event.target.closest('[data-case-check]');
+        if (!input) return;
+        if (input.checked) checked.add(input.dataset.caseCheck);
+        else checked.delete(input.dataset.caseCheck);
+        updateBulk();
+    });
+    bulk.onclick = async () => {
+        if (busy || !checked.size || currentUser?.email!==owner) return;
+        const productIds = [...checked];
+        if (!confirm(`Hide ${productIds.length} checked product(s) for all stores?`)) return;
+        busy = true;
+        updateBulk();
+        try {
+            const result = await api('/api/admin/case-products/hide',{
+                method:'PATCH',body:JSON.stringify({product_ids:productIds})
+            });
+            const hidden = new Set(productIds);
+            for (const product of products) {
+                if (hidden.has(String(product.product_id))) product.store_task_visible = false;
+            }
+            for (const id of hidden) checked.delete(id);
+            render();
+            status.textContent = `${result.updated} product(s) hidden for stores.`;
+        } catch (error) { status.textContent = error.message; }
+        finally { busy = false; updateBulk(); }
+    };
+    updateBulk();
 
     search.addEventListener('input',render);
     includePacks.addEventListener('change',render);
@@ -4713,6 +4764,7 @@ async function nemsOpenCaseReview() {
                 })
             });
             product.store_task_visible = visible;
+            if (!visible) checked.delete(String(product.product_id));
             render();
             status.textContent = `${product.product_name} is now ${visible?'visible':'hidden'} for stores.`;
         } catch (error) {

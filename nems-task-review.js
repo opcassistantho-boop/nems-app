@@ -11,6 +11,8 @@ function visibilityCandidate(name, suffixes = ['RG']) {
     if (/(?:case|carton)\s*\d+|(?:^|[^a-z0-9])(?:cs|case|box|carton|ctn)(?=$|[^a-z])/i.test(name)) {
         return {reason:'Case / box label', defaultHidden:true};
     }
+    const unknownSuffix = /-\s*([a-z]{2,8}\d{0,3})\s*$/i.exec(String(name));
+    if (unknownSuffix) return {reason:'Unrecognized suffix -'+unknownSuffix[1].toUpperCase(), defaultHidden:false};
     if (possiblePack(name)) {
         return {reason:'Possible retail pack', defaultHidden:false};
     }
