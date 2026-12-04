@@ -5574,6 +5574,32 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
             shift,accepted:el('hvWaiverAccepted').checked,full_name:el('hvWaiverName').value});
     }
 
+    const actualConfirmation = document.createElement('dialog');
+    actualConfirmation.setAttribute('aria-labelledby','hvActualConfirmTitle');
+    actualConfirmation.style.cssText = 'width:min(480px,90vw);padding:20px';
+    actualConfirmation.innerHTML = `<form method="dialog">
+        <h2 id="hvActualConfirmTitle"></h2><p></p>
+        <button type="submit" value="no" class="secondary" autofocus>No</button>
+        <button type="submit" value="yes">Yes</button>
+    </form>`;
+    page.append(actualConfirmation);
+
+    async function confirmActualSave(shift,active) {
+        async function ask(title,message) {
+            actualConfirmation.querySelector('h2').textContent = title;
+            actualConfirmation.querySelector('p').textContent = message;
+            actualConfirmation.returnValue = '';
+            const answer = new Promise(resolve=>actualConfirmation.addEventListener('close',
+                ()=>resolve(actualConfirmation.returnValue==='yes'),{once:true}));
+            actualConfirmation.showModal();
+            actualConfirmation.querySelector('[value="no"]').focus();
+            return answer;
+        }
+        const name = shiftLabels[shift]+' Actual';
+        if (!await ask('Check '+name,'Are all entered '+name+' counts accurate?') || !active()) return false;
+        return await ask('Finalize '+name,'Save permanently? After saving, these Actual counts cannot be edited.') && active();
+    }
+
     function varianceCell(value,format=String) {
         if (value==null) return cell('');
         const color = Number(value)<0?'#b91c1c':Number(value)>0?'#1d4ed8':'inherit';
@@ -5596,10 +5622,12 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
             byProduct.get(row.product_id)[row.shift] = row;
         }
         const edit = data.canEdit && byProduct.size>0;
+        const locked = new Set(data.lockedActual||[]);
+        const canEditActual = shift=>edit&&!locked.has(shift);
         const context = currentUser.email+'|'+params.toString();
         if (editing.context!==context) editing = {context,shifts:{}};
         function countCell(row,shift,field) {
-            const enabled = field==='system_count'?data.canEditSystem:edit&&editing.shifts[shift];
+            const enabled = field==='system_count'?data.canEditSystem:canEditActual(shift)&&editing.shifts[shift];
             if (!row || !enabled) return cell(row?.[field]);
             return '<td><input type="number" min="0" step="1" max="2147483647" style="min-width:5rem" id="hvQty'+field+shift+e(row.product_id)+
                 '" data-hv-product="'+e(row.product_id)+'" data-hv-shift="'+shift+'" data-hv-field="'+field+'" aria-label="'+
@@ -5612,11 +5640,11 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                 varianceCell(row[shift]?.variance)+cell(row[shift]?.counted_by)+varianceCell(row[shift]?.variance_value,hviMoney)).join('')+'</tr>');
         const countActions = shown.map(shift=>
             (data.canEditSystem&&body.length?'<button type="button" id="hvSystem'+shift+'">Save '+shiftLabels[shift]+' System</button>':'')+
-            (edit?(editing.shifts[shift]?'<button type="button" id="hvSave'+shift+'">Save '+shiftLabels[shift]+' Actual</button>':
+            (canEditActual(shift)?(editing.shifts[shift]?'<button type="button" id="hvSave'+shift+'">Save '+shiftLabels[shift]+' Actual</button>':
                 '<button type="button" id="hvStart'+shift+'">Enter '+shiftLabels[shift]+' Actual</button>'):'')).join('');
         const excelActions =
             (data.canImport?'<button type="button" id="hvUpload">System template / upload</button>':'')+
-            (edit?shown.map(shift=>'<button type="button" id="hvActualExcel'+shift+'">'+shiftLabels[shift]+' Actual template / upload</button>').join(''):'')+
+            (edit?shown.filter(canEditActual).map(shift=>'<button type="button" id="hvActualExcel'+shift+'">'+shiftLabels[shift]+' Actual template / upload</button>').join(''):'')+
             (data.downloadFormats.length?'<button type="button" id="hvExport">Download counts report</button>':'');
         function actionGroup(label,actions) {
             return actions?'<details><summary style="cursor:pointer;font-weight:600;padding:8px 12px">'+label+
@@ -5628,7 +5656,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
             return '<div><strong>'+shiftLabels[shift]+' total variance value</strong> '+e(hviMoney(row?.shift_variance_value)||'—')+
                 (missing?' <small>('+missing+' items with a variance missing landed cost)</small>':'')+'</div>';
         }).join('');
-        countsPanel.innerHTML = (body.length?totals:'')+actionGroup('Enter counts',countActions)+actionGroup('Files',excelActions)+
+        countsPanel.innerHTML = (body.length?totals:'')+shown.filter(shift=>locked.has(shift)).map(shift=>'<p><strong>'+shiftLabels[shift]+' Actual finalized</strong></p>').join('')+actionGroup('Enter counts',countActions)+actionGroup('Files',excelActions)+
             (body.length?table(headings,body):'');
         for (const [id,value] of drafts) {
             const input = el(id);
@@ -5650,11 +5678,14 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
             const save = async (field,now)=>{
                 const inputs = [...countsPanel.querySelectorAll('[data-hv-field="'+field+'"][data-hv-shift="'+shift+'"]')];
                 if (inputs.some(input=>!input.validity.valid)) return 'Enter whole nonnegative quantities.';
-                const counts = inputs.filter(input=>input.value!==''&&input.value!==input.defaultValue)
+                const actual = field==='actual';
+                if (actual&&inputs.some(input=>input.value==='')) return 'Enter every Actual count before saving. Enter 0 for zero stock.';
+                const counts = inputs.filter(input=>input.value!==''&&(actual||input.value!==input.defaultValue))
                     .map(input=>({product_id:input.dataset.hvProduct,value:Number(input.value)}));
                 if (!counts.length) return 'Change or enter at least one count.';
+                if (actual && !await confirmActualSave(shift,now)) return;
                 await write('/counts','PUT',{store_id:params.get('store'),date:params.get('date'),shift,counts,field,
-                    declaration:editing.shifts[shift]?.declaration});
+                    declaration:editing.shifts[shift]?.declaration,accuracy_confirmed:actual,permanent_confirmed:actual});
                 if (now()) {
                     if (field==='actual') delete editing.shifts[shift];
                     const savedInputs = new Set(inputs.map(input=>input.id));
@@ -5816,7 +5847,9 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                 '<tr>'+[row.sku,row.master_barcode,row.product_name,row.value].map(cell).join('')+'</tr>'))+
             (result.counts.length?'<button type="button" id="hvApplyImport'+shift+'">Confirm import · '+e(shift.toLowerCase())+' '+kind+' counts</button>':'');
         if (result.counts.length) bind('hvApplyImport'+shift,async now=>{
+            if (declaration && !await confirmActualSave(shift,now)) return;
             const saved = await write('/import-system','POST',{...request,confirm:true,import_key:importKey,
+                accuracy_confirmed:!!declaration,permanent_confirmed:!!declaration,
                 preview_counts:result.counts.map(row=>[String(row.product_id),row.value])});
             if (now()) {
                 preview.replaceChildren();

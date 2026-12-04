@@ -265,6 +265,29 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         res.json({saved:true});
     });
 
+    let actualLocksReady;
+    function ensureActualLocks() {
+        actualLocksReady ??= pool.query(`CREATE TABLE IF NOT EXISTS public.nems_hv_actual_locks (
+            store_id bigint NOT NULL, inventory_date date NOT NULL,
+            shift text NOT NULL CHECK (shift IN ('OPENING','CLOSING')),
+            locked_by text NOT NULL, locked_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (store_id, inventory_date, shift)
+        )`).catch(error=>{ actualLocksReady = undefined; throw error; });
+        return actualLocksReady;
+    }
+
+    async function lockedActualShifts(client,id,day) {
+        const {rows} = await client.query(`SELECT shift FROM public.nems_hv_actual_locks
+            WHERE store_id=$1 AND inventory_date=$2`,[id,day]);
+        return rows.map(row=>row.shift);
+    }
+
+    async function requireActualUnlocked(client,id,day,shift) {
+        if ((await lockedActualShifts(client,id,day)).includes(shift)) {
+            throw appError(409,'Actual counts for this shift are already finalized.');
+        }
+    }
+
     let declarationsReady;
     function ensureDeclarations() {
         declarationsReady ??= pool.query(`CREATE TABLE IF NOT EXISTS public.nems_hv_declarations (
@@ -284,6 +307,8 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             throw appError(400,'Enter your full name and accept the declaration for this shift.');
         }
         await store(pool,req.user,id);
+        await ensureActualLocks();
+        await requireActualUnlocked(pool,id,day,shift);
         await ensureDeclarations();
         const declaration = require('node:crypto').randomUUID();
         await pool.query(`INSERT INTO public.nems_hv_declarations
@@ -390,7 +415,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             if (JSON.stringify(confirmed)!==JSON.stringify(params.preview_counts)) {
                 throw appError(409,'The product matches changed. Preview the workbook again.');
             }
-            await saveCounts(req,{store_id:id,date:day,shift:params.shift,counts,field:params.field,declaration:params.declaration},{filename,key:params.import_key});
+            await saveCounts(req,{store_id:id,date:day,shift:params.shift,counts,field:params.field,declaration:params.declaration,accuracy_confirmed:params.accuracy_confirmed,permanent_confirmed:params.permanent_confirmed},{filename,key:params.import_key});
             return res.json({saved:true,row_count:counts.length});
         }
         res.json({counts,issues:issues.slice(0,30),issue_count:issues.length,ignored,inactive});
@@ -457,7 +482,9 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             res.set({'Content-Type':contentType,'Content-Disposition':'attachment; filename="'+filename+'"'});
             return res.send(buffer);
         }
-        res.json({rows:result.rows,showSystem,canEdit:countRoles.includes(req.user.role),canEditSystem:countRoles.includes(req.user.role),canSave:result.rowCount>0,canImport:transferRoles.includes(req.user.role),downloadFormats:downloadFormats(req.user.role),store:selected});
+        await ensureActualLocks();
+        const lockedActual = await lockedActualShifts(pool,id,day);
+        res.json({rows:result.rows,showSystem,lockedActual,canEdit:countRoles.includes(req.user.role),canEditSystem:countRoles.includes(req.user.role),canSave:result.rowCount>0,canImport:transferRoles.includes(req.user.role),downloadFormats:downloadFormats(req.user.role),store:selected});
     });
 
     async function saveCounts(req,body,imported=null) {
@@ -468,6 +495,10 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         const actual = (body?.field ?? (req.user.role==='STORE'?'actual':'system_count'))==='actual';
         if (actual&&!countRoles.includes(req.user.role)) throw appError(403,'Actual count entry is unavailable for this role');
         if (!actual && !(imported?transferRoles:countRoles).includes(req.user.role)) throw appError(403,'Count entry is unavailable for this role');
+        if (actual && (body.accuracy_confirmed!==true || body.permanent_confirmed!==true)) {
+            throw appError(400,'Confirm accuracy and permanent saving before submitting Actual counts.');
+        }
+        if (actual) await ensureActualLocks();
         const leader = actual ? await declaredName(req.user,id,day,shift,declaration) : null;
         if (!shifts.includes(shift) || !Array.isArray(counts) || !counts.length || counts.length>500 ||
             (actual && (!leader || leader.length>120))) throw appError(400,'Choose a shift and enter counts and the shift leader name where required');
@@ -488,11 +519,20 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
                     [imported.key,req.user.email,id,day,shift]);
                 if (prior.rowCount) return;
             }
+            if (actual) await requireActualUnlocked(c,id,day,shift);
             const {rows} = await c.query(expectedProducts,[day,id]);
             const existing = await c.query('SELECT 1 FROM public.nems_hv_days WHERE inventory_date=$1 AND store_id=$2 LIMIT 1',[day,id]);
             if (!existing.rowCount && selected.inventory_status!=='ACTIVE') throw appError(409,'This store is outside the active inventory program');
             const allowed = new Set(rows.map(row=>String(row.product_id)));
             if ([...values.keys()].some(key=>!allowed.has(key))) throw appError(409,'The item list changed. Reload the counts.');
+            if (actual && values.size!==allowed.size) {
+                throw appError(400,'Enter an Actual count for every listed product before finalizing. Enter 0 for zero stock.');
+            }
+            if (actual) {
+                const lock = await c.query(`INSERT INTO public.nems_hv_actual_locks(store_id,inventory_date,shift,locked_by)
+                    VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING shift`,[id,day,shift,req.user.email]);
+                if (!lock.rowCount) throw appError(409,'Actual counts for this shift are already finalized.');
+            }
             if (!existing.rowCount) await c.query(`INSERT INTO public.nems_hv_days(inventory_date,store_id,product_id)
                 SELECT $1,$2,unnest($3::bigint[])`,[day,id,[...allowed]]);
             const field = actual?'actual':'system_count';
