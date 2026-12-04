@@ -4,10 +4,11 @@ const fault=(status,message)=>Object.assign(new Error(message),{status});
 const normalize=v=>String(v||'').normalize('NFKC').trim().replace(/\s+/g,' ').toUpperCase();
 const barcode=v=>normalize(v).replace(/\s+/g,'');
 const possiblePack=name=>/(?:[x×]\s*\d+)|(?:^|[^a-z0-9])(?:case|cs|box|carton|ctn|pack|pk)(?=$|[^a-z])/i.test(String(name||''));
-function visibilityCandidate(name, suffixes = ['RG']) {
-    const suffix = [...String(name).matchAll(/-\s*([a-z0-9]{1,12})(?![a-z0-9])/gi)]
-        .map(match=>match[1].toUpperCase()).find(code=>suffixes.includes(code));
-    if (suffix) return {reason:'-'+suffix, defaultHidden:true};
+function visibilityCandidate(name, extraSuffixes = []) {
+    const suffix = /-\s*([a-z0-9]{1,12})\s*$/i.exec(String(name))?.[1].toUpperCase();
+    if (suffix && ['RG', 'S', 'IR', ...extraSuffixes].includes(suffix)) {
+        return {reason:'-'+suffix, defaultHidden:true};
+    }
     if (/(?:case|carton)\s*\d+|(?:^|[^a-z0-9])(?:cs|case|box|carton|ctn)(?=$|[^a-z])/i.test(name)) {
         return {reason:'Case / box label', defaultHidden:true};
     }

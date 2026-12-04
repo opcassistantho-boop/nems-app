@@ -2728,7 +2728,6 @@ app.post('/api/admin/import/preview',authenticate,adminOnly,secureRoute(async(re
     if (codes.some(code=>!/^\w{1,12}$/.test(code) || code.includes('_'))) {
         throw appError(400,'Enter comma-separated suffix codes using letters and numbers.');
     }
-    const visibilitySuffixes = ['RG', ...codes];
     const filename=requiredText(req.body.filename,255),base64=req.body.file_base64;
     if(!filename||typeof base64!=='string'||base64.length>5600000||!/^[-\w .()]+\.(xlsx|csv)$/i.test(filename))throw appError(400,'Supply an XLSX or CSV file up to 4 MB');
     const buffer=Buffer.from(base64,'base64');if(!buffer.length||buffer.length>4*1024*1024)throw appError(400,'Invalid file size');
@@ -2871,7 +2870,7 @@ app.post('/api/admin/import/preview',authenticate,adminOnly,secureRoute(async(re
         const action=!current?'NEW':changed.length?'CHANGED':'UNCHANGED';
         if(current)seenIds.add(String(current[idField]));
         seen.add(key);
-        const visibility = type==='PRODUCTS' ? require('./nems-task-review').visibilityCandidate(final.product_name, visibilitySuffixes) : null;
+        const visibility = type==='PRODUCTS' ? require('./nems-task-review').visibilityCandidate(final.product_name, codes) : null;
         if (visibility) visibility.suggestedVisible = !visibility.defaultHidden && final.store_task_visible===true;
         changes.push({row:i+1,id:current?.[idField]||null,action,fields:current?changed:Object.keys(values),warnings,before:current,after:final,visibility});
         }catch(error){
