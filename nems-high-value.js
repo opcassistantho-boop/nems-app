@@ -287,7 +287,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
     async function requireActualAccess(client,user,id,day,shift) {
         const finalized = (await lockedActualShifts(client,id,day)).includes(shift);
         if (finalized && !actualCorrectionRoles.includes(user.role)) {
-            throw appError(409,'Actual counts are finalized. Ask an authorized manager or IC to correct them.');
+            throw appError(409,'Actual counts for this shift are already finalized.');
         }
         return finalized;
     }

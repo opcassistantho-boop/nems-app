@@ -1542,6 +1542,13 @@ async function api(url,options={}){
 // LOGIN
 // ==========================================
  
+el('loginForm').addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 ||
+        !['loginEmail', 'loginPassword'].includes(event.target.id)) return;
+    event.preventDefault();
+    if (!event.repeat && !el('loginBtn').disabled) event.currentTarget.requestSubmit(el('loginBtn'));
+});
+
 el('loginForm').addEventListener(
     'submit',
     async event => {
@@ -5640,7 +5647,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         }
         const name = shiftLabels[shift]+' Actual';
         if (!await ask('Check '+name,'Are all entered '+name+' counts accurate?') || !active()) return false;
-        return await ask('Finalize '+name,'Save these Actual counts? Store users cannot change them after saving. Authorized management and IC can make corrections.') && active();
+        return await ask('Finalize '+name,'Save these Actual counts?') && active();
     }
 
     function varianceCell(value,format=String) {
