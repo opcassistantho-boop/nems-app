@@ -641,8 +641,8 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
             <fieldset style="margin:12px 0">
                 <legend>Stores</legend>
                 <label><input type="checkbox" id="monitorExportAllStores" checked
-                    onchange="el('monitorExportStoreChoices').hidden=this.checked"> All accessible stores</label>
-                <div id="monitorExportStoreChoices" hidden>
+                    onchange="setMonitoringExportStores(this.checked)"> Select all accessible stores</label>
+                <div id="monitorExportStoreChoices">
                     <label for="monitorExportStoreSearch">Search stores</label>
                     <input type="search" id="monitorExportStoreSearch" oninput="filterMonitoringExportStores()">
                     <p id="monitorExportStoreStatus" role="status"></p>
@@ -2191,6 +2191,22 @@ function setMonitoringExportCategories(checked) {
 const monitoringDownloadColumns = ["Encoding Source", "My Task Inclusion", "Task Reminder", "Excluded Task IDs", "Monitoring Saved At", "Store", "Supplier", "SKU", "Product", "Barcode", "Retail Price", "Expiration Date", "Quantity (Pieces)", "Category", "Updated By", "Product Status", "Employee Full Name", "Store Remarks", "AS Validation", "Validated By", "Validation Remarks", "Validated At", "Days Remaining", "Days Overdue"];
 const basicMonitoringColumns = new Set(['Store','Supplier','SKU','Product','Expiration Date','Quantity (Pieces)']);
 
+function setMonitoringExportStores(checked) {
+    for (const input of el('monitorExportStores').querySelectorAll('input')) {
+        input.checked = checked;
+    }
+    updateMonitoringExportAllStores();
+}
+
+function updateMonitoringExportAllStores() {
+    const list = el('monitorExportStores');
+    const all = el('monitorExportAllStores');
+    const total = list.querySelectorAll('input').length;
+    const selected = list.querySelectorAll('input:checked').length;
+    all.checked = total > 0 && selected === total;
+    all.indeterminate = selected > 0 && selected < total;
+}
+
 function filterMonitoringExportStores() {
     const search = el('monitorExportStoreSearch').value.trim().toLowerCase();
     for (const label of el('monitorExportStores').children) {
@@ -2218,8 +2234,10 @@ async function openMonitoringDownload() {
     const dialog = el('monitorDownloadDialog');
     const storeList = el('monitorExportStores');
     const status = el('monitorExportStoreStatus');
-    el('monitorExportAllStores').checked = true;
-    el('monitorExportStoreChoices').hidden = true;
+    const allStores = el('monitorExportAllStores');
+    allStores.checked = true;
+    allStores.indeterminate = false;
+    allStores.disabled = true;
     el('monitorExportStoreSearch').value = '';
     storeList.replaceChildren();
     status.textContent = 'Loading stores…';
@@ -2232,9 +2250,12 @@ async function openMonitoringDownload() {
             const input = document.createElement('input');
             input.type = 'checkbox';
             input.value = store.store_id;
+            input.checked = true;
+            input.onchange = updateMonitoringExportAllStores;
             label.append(input,' '+store.store_name);
             return label;
         }));
+        allStores.disabled = !stores.length;
         status.textContent = stores.length ? '' : 'No accessible stores found.';
         filterMonitoringExportStores();
     } catch (error) {
