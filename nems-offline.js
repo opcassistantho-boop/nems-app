@@ -6,7 +6,7 @@ const tell=(text,error=false)=>{$('status').textContent=text;$('status').classNa
 const warning = document.createElement('aside');
 warning.hidden = true;
 warning.setAttribute('role', 'alert');
-warning.style.cssText = 'position:fixed;top:16px;right:20px;z-index:10001;width:min(420px,calc(100vw - 40px));box-sizing:border-box;padding:12px;background:#ffe8e8;color:#8d1425;border:1px solid #c94e5c;border-radius:7px;box-shadow:0 3px 16px #0002';
+warning.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:10001;width:min(420px,calc(100vw - 40px));box-sizing:border-box;padding:12px;background:#ffe8e8;color:#8d1425;border:1px solid #c94e5c;border-radius:7px;box-shadow:0 3px 16px #0002';
 const warningText = document.createElement('span');
 const dismissWarning = document.createElement('button');
 dismissWarning.type = 'button';
