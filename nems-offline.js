@@ -3,7 +3,31 @@ const C=NemsOfflineCore,$=id=>document.getElementById(id),esc=s=>String(s??'').r
 let state=null,key=null,vault=null,auth=null,db=null,syncBusy=false,editDirty=false,activeIdentity='',releaseLock=null,writer=false,queuePage=1;
 const uid=()=>crypto.randomUUID(),bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)),b64=b=>{let s='';for(const c of new Uint8Array(b))s+=String.fromCharCode(c);return btoa(s);};
 const tell=(text,error=false)=>{$('status').textContent=text;$('status').className=error?'warning':'good';};
-const fail=e=>{console.error(e);tell(e.message||String(e),true);};
+const warning = document.createElement('aside');
+warning.hidden = true;
+warning.setAttribute('role', 'alert');
+warning.style.cssText = 'position:fixed;top:16px;right:20px;z-index:10001;width:min(420px,calc(100vw - 40px));box-sizing:border-box;padding:12px;background:#ffe8e8;color:#8d1425;border:1px solid #c94e5c;border-radius:7px;box-shadow:0 3px 16px #0002';
+const warningText = document.createElement('span');
+const dismissWarning = document.createElement('button');
+dismissWarning.type = 'button';
+dismissWarning.textContent = 'Dismiss';
+dismissWarning.style.marginLeft = '8px';
+dismissWarning.onclick = () => { warning.hidden = true; };
+warning.append(warningText, dismissWarning);
+document.body.append(warning);
+const fail = error => {
+    console.error(error);
+    const message = error.message || String(error);
+    tell(message, true);
+    warningText.textContent = message;
+    warning.hidden = false;
+};
+document.addEventListener('invalid', event => {
+    const field = event.target;
+    if (!field.validationMessage) return;
+    warningText.textContent = field.validationMessage;
+    warning.hidden = false;
+}, true);
 function openDB(){return new Promise((resolve,reject)=>{const r=indexedDB.open('nems-offline-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('vault');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
 function storage(mode,op){return new Promise((resolve,reject)=>{const t=db.transaction('vault',mode),r=op(t.objectStore('vault'));let value;r.onsuccess=()=>{value=r.result;};t.oncomplete=()=>resolve(value);t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error||Error('Storage transaction aborted.'));});}
 async function derive(pin,salt){const raw=await crypto.subtle.importKey('raw',new TextEncoder().encode(pin),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt:bytes(salt),iterations:210000,hash:'SHA-256'},raw,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);}

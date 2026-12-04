@@ -28,6 +28,8 @@ const shifts = ['OPENING', 'CLOSING'];
 const managers = ['AS', 'AOM'];
 const editors = ['ADMIN', 'OPC', 'IC'];
 const countRoles = ['STORE', ...managers];
+const actualCorrectionRoles = ['ADMIN', 'HEAD', 'IC', ...managers];
+const actualRoles = [...new Set([...countRoles, ...actualCorrectionRoles])];
 const transferRoles = [...editors, ...countRoles];
 const reportRoles = ['ADMIN','AS','AOM','IC','HEAD','OPC'];
 function downloadFormats(role) {
@@ -282,10 +284,12 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         return rows.map(row=>row.shift);
     }
 
-    async function requireActualUnlocked(client,id,day,shift) {
-        if ((await lockedActualShifts(client,id,day)).includes(shift)) {
-            throw appError(409,'Actual counts for this shift are already finalized.');
+    async function requireActualAccess(client,user,id,day,shift) {
+        const finalized = (await lockedActualShifts(client,id,day)).includes(shift);
+        if (finalized && !actualCorrectionRoles.includes(user.role)) {
+            throw appError(409,'Actual counts are finalized. Ask an authorized manager or IC to correct them.');
         }
+        return finalized;
     }
 
     let declarationsReady;
@@ -299,7 +303,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
     }
 
     route('post','/declaration',async(req,res)=>{
-        if (!countRoles.includes(req.user.role)) throw appError(403,'Actual count entry is unavailable for this role');
+        if (!actualRoles.includes(req.user.role)) throw appError(403,'Actual count entry is unavailable for this role');
         const {store_id,date,shift,accepted,full_name} = req.body || {};
         const id = validateId(store_id), day = inventoryDate(date);
         const name = typeof full_name==='string'?full_name.trim():'';
@@ -308,7 +312,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         }
         await store(pool,req.user,id);
         await ensureActualLocks();
-        await requireActualUnlocked(pool,id,day,shift);
+        await requireActualAccess(pool,req.user,id,day,shift);
         await ensureDeclarations();
         const declaration = require('node:crypto').randomUUID();
         await pool.query(`INSERT INTO public.nems_hv_declarations
@@ -333,12 +337,16 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         const params = req.body || {};
         const actual = params.field==='actual';
         if (params.field!=null&&!['actual','system_count'].includes(params.field)) throw appError(400,'Choose Actual or System counts');
-        if (!(actual?countRoles:transferRoles).includes(req.user.role)) throw appError(403,'Count import is unavailable for this role');
+        if (!(actual?actualRoles:transferRoles).includes(req.user.role)) throw appError(403,'Count import is unavailable for this role');
         const id = validateId(params.store_id);
         const day = inventoryDate(params.date);
         if (!shifts.includes(params.shift)) throw appError(400,'Select Opening or Closing');
         const selected = await store(pool,req.user,id);
-        if (actual) await declaredName(req.user,id,day,params.shift,params.declaration);
+        if (actual) {
+            await ensureActualLocks();
+            await requireActualAccess(pool,req.user,id,day,params.shift);
+            await declaredName(req.user,id,day,params.shift,params.declaration);
+        }
         const {rows:catalog} = await pool.query(`SELECT p.product_id,p.sku,p.master_barcode,p.product_name
             FROM (${expectedProducts}) expected JOIN public.products p USING(product_id)
             WHERE $3 OR EXISTS (SELECT 1 FROM public.nems_hv_days WHERE inventory_date=$1 AND store_id=$2)`,
@@ -449,7 +457,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             const template = ['1','actual'].includes(req.query.template);
             const actualTemplate = req.query.template==='actual';
             if (!shifts.includes(shift) && (shift!=='BOTH'||template)) throw appError(400,'Select a shift');
-            if (template&&!(actualTemplate?countRoles:transferRoles).includes(req.user.role)) {
+            if (template&&!(actualTemplate?actualRoles:transferRoles).includes(req.user.role)) {
                 throw appError(403,'This template is unavailable for your role');
             }
             if (actualTemplate) await declaredName(req.user,id,day,shift,req.get('X-HVI-Declaration'));
@@ -484,7 +492,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         }
         await ensureActualLocks();
         const lockedActual = await lockedActualShifts(pool,id,day);
-        res.json({rows:result.rows,showSystem,lockedActual,canEdit:countRoles.includes(req.user.role),canEditSystem:countRoles.includes(req.user.role),canSave:result.rowCount>0,canImport:transferRoles.includes(req.user.role),downloadFormats:downloadFormats(req.user.role),store:selected});
+        res.json({rows:result.rows,showSystem,lockedActual,canEdit:actualRoles.includes(req.user.role),canCorrectActual:actualCorrectionRoles.includes(req.user.role),canEditSystem:countRoles.includes(req.user.role),canSave:result.rowCount>0,canImport:transferRoles.includes(req.user.role),downloadFormats:downloadFormats(req.user.role),store:selected});
     });
 
     async function saveCounts(req,body,imported=null) {
@@ -493,7 +501,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         const day = inventoryDate(date);
         if (body?.field!=null&&!['actual','system_count'].includes(body.field)) throw appError(400,'Choose Actual or System counts');
         const actual = (body?.field ?? (req.user.role==='STORE'?'actual':'system_count'))==='actual';
-        if (actual&&!countRoles.includes(req.user.role)) throw appError(403,'Actual count entry is unavailable for this role');
+        if (actual&&!actualRoles.includes(req.user.role)) throw appError(403,'Actual count entry is unavailable for this role');
         if (!actual && !(imported?transferRoles:countRoles).includes(req.user.role)) throw appError(403,'Count entry is unavailable for this role');
         if (actual && (body.accuracy_confirmed!==true || body.permanent_confirmed!==true)) {
             throw appError(400,'Confirm accuracy and permanent saving before submitting Actual counts.');
@@ -519,7 +527,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
                     [imported.key,req.user.email,id,day,shift]);
                 if (prior.rowCount) return;
             }
-            if (actual) await requireActualUnlocked(c,id,day,shift);
+            const correction = actual && await requireActualAccess(c,req.user,id,day,shift);
             const {rows} = await c.query(expectedProducts,[day,id]);
             const existing = await c.query('SELECT 1 FROM public.nems_hv_days WHERE inventory_date=$1 AND store_id=$2 LIMIT 1',[day,id]);
             if (!existing.rowCount && selected.inventory_status!=='ACTIVE') throw appError(409,'This store is outside the active inventory program');
@@ -528,7 +536,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             if (actual && values.size!==allowed.size) {
                 throw appError(400,'Enter an Actual count for every listed product before finalizing. Enter 0 for zero stock.');
             }
-            if (actual) {
+            if (actual && !correction) {
                 const lock = await c.query(`INSERT INTO public.nems_hv_actual_locks(store_id,inventory_date,shift,locked_by)
                     VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING shift`,[id,day,shift,req.user.email]);
                 if (!lock.rowCount) throw appError(409,'Actual counts for this shift are already finalized.');
@@ -551,7 +559,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             SELECT $1,$2,product_id,$3,new_value,$6 FROM audited
             ON CONFLICT(inventory_date,store_id,product_id,shift)
             DO UPDATE SET ${field}=excluded.${field},counted_by=COALESCE(excluded.counted_by,nems_hv_counts.counted_by)`,
-            [day,id,shift,req.user.email,JSON.stringify([...values].map(([product_id,value])=>({product_id,value}))),leader]);
+            [day,id,shift,req.user.email,JSON.stringify([...values].map(([product_id,value])=>({product_id,value}))),correction ? null : leader]);
             if (imported) await recordFile(c,req.user,id,day,shift,'IMPORT',imported.filename,values.size,imported.key);
         });
     }

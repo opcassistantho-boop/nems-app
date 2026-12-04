@@ -1287,10 +1287,41 @@ function nemsFollowupAction(body,title,panel) {
     nemsAddActionLauncher(panel,title);
 }
 
+function showWarning(message, dialog) {
+    const host = dialog || document.body;
+    let warning = host.querySelector(':scope > [data-nems-warning]');
+    if (!warning) {
+        warning = document.createElement('aside');
+        warning.dataset.nemsWarning = '';
+        warning.setAttribute('role', 'alert');
+        warning.style.cssText = 'position:fixed;top:16px;right:20px;z-index:10001;width:min(420px,calc(100vw - 40px));box-sizing:border-box;padding:12px;background:#ffe8e8;color:#8d1425;border:1px solid #c94e5c;border-radius:7px;box-shadow:0 3px 16px #0002';
+        const detail = document.createElement('span');
+        const dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.textContent = 'Dismiss';
+        dismiss.style.marginLeft = '8px';
+        dismiss.onclick = () => { warning.hidden = true; };
+        warning.append(detail, dismiss);
+        host.append(warning);
+        dialog?.addEventListener('close', () => { warning.hidden = true; });
+    }
+    warning.firstElementChild.textContent = message;
+    warning.hidden = false;
+}
+
+document.addEventListener('invalid', event => {
+    const field = event.target;
+    if (!field.validationMessage) return;
+    const name = field.getAttribute('aria-label') || field.labels?.[0]?.textContent.trim();
+    showWarning(name ? name + ' — ' + field.validationMessage : field.validationMessage,
+        field.closest('dialog[open]'));
+}, true);
+
 function showMessage(message, error = false) {
     const dialogs = [...document.querySelectorAll('dialog[open]')];
     const topDialog = dialogs.at(-1);
-    const local = !topDialog?.lastElementChild?.classList.contains('hidden') && topDialog?.querySelector('[data-nems-dialog-notice]');
+    const local = topDialog?.querySelector('[data-nems-dialog-notice]');
+    if (error) showWarning(message, topDialog);
     if (local) {
         local.textContent=message;
         local.className='message'+(error?' error':'');
@@ -1299,6 +1330,7 @@ function showMessage(message, error = false) {
         return;
     }
     const box = el('notice');
+    if (error) { box.classList.add('hidden'); return; }
  
     box.textContent = message;
     box.className = 'message' + (
@@ -5508,7 +5540,10 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         Promise.resolve().then(()=>action(active)).then(message=>{
             if(active()) status.textContent = message || '';
         }).catch(error=>{
-            if(active()) status.textContent = error.message;
+            if(active()) {
+                status.textContent = '';
+                showWarning(error.message, dialog.open ? dialog : null);
+            }
         });
     }
 
@@ -5605,7 +5640,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         }
         const name = shiftLabels[shift]+' Actual';
         if (!await ask('Check '+name,'Are all entered '+name+' counts accurate?') || !active()) return false;
-        return await ask('Finalize '+name,'Save permanently? After saving, these Actual counts cannot be edited.') && active();
+        return await ask('Finalize '+name,'Save these Actual counts? Store users cannot change them after saving. Authorized management and IC can make corrections.') && active();
     }
 
     function varianceCell(value,format=String) {
@@ -5631,7 +5666,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         }
         const edit = data.canEdit && byProduct.size>0;
         const locked = new Set(data.lockedActual||[]);
-        const canEditActual = shift=>edit&&!locked.has(shift);
+        const canEditActual = shift=>edit&&(!locked.has(shift)||data.canCorrectActual);
         const context = currentUser.email+'|'+params.toString();
         if (editing.context!==context) editing = {context,shifts:{}};
         function countCell(row,shift,field) {
@@ -5685,12 +5720,14 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         for (const shift of shown) {
             const save = async (field,now)=>{
                 const inputs = [...countsPanel.querySelectorAll('[data-hv-field="'+field+'"][data-hv-shift="'+shift+'"]')];
-                if (inputs.some(input=>!input.validity.valid)) return 'Enter whole nonnegative quantities.';
+                const invalid = inputs.find(input=>!input.validity.valid);
+                if (invalid) throw new Error(invalid.getAttribute('aria-label') + ' — enter a whole number from 0 to 2,147,483,647.');
                 const actual = field==='actual';
-                if (actual&&inputs.some(input=>input.value==='')) return 'Enter every Actual count before saving. Enter 0 for zero stock.';
+                const missing = actual && inputs.find(input=>input.value==='');
+                if (missing) throw new Error(missing.getAttribute('aria-label') + ' is blank. Enter the count, or 0 for zero stock.');
                 const counts = inputs.filter(input=>input.value!==''&&(actual||input.value!==input.defaultValue))
                     .map(input=>({product_id:input.dataset.hvProduct,value:Number(input.value)}));
-                if (!counts.length) return 'Change or enter at least one count.';
+                if (!counts.length) throw new Error(shiftLabels[shift] + ' — enter or change at least one count before saving.');
                 if (actual && !await confirmActualSave(shift,now)) return;
                 await write('/counts','PUT',{store_id:params.get('store'),date:params.get('date'),shift,counts,field,
                     declaration:editing.shifts[shift]?.declaration,accuracy_confirmed:actual,permanent_confirmed:actual});
