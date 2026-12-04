@@ -4666,8 +4666,8 @@ async function nemsOpenCaseReview() {
         <p>Check the exact SKU and barcode before hiding a shipping case. Keep retail packs visible. Product names are review clues.</p>
         <label>Search supplier, SKU, product or barcode <input type="search" data-case-search></label>
         <label><input type="checkbox" data-case-packs> Include other packs and unfamiliar suffixes</label>
-        <button type="button" data-case-select>Check displayed hide suggestions</button>
-        <button type="button" data-case-bulk>Hide checked</button>
+        <button type="button" data-case-bulk>Hide displayed suggestions</button>
+        <p>Checking a product hides it immediately for all stores.</p>
         <p role="status" data-case-status></p>
         <div class="tablewrap" style="max-height:50vh;overflow:auto"><table>
             <thead><tr><th>Supplier</th><th>SKU</th><th>Product</th><th>Barcode</th><th>Review reason</th><th>Store visibility</th><th>Decision</th></tr></thead>
@@ -4681,13 +4681,15 @@ async function nemsOpenCaseReview() {
     let products = [];
     let matching = [];
     let busy = false;
-    const checked = new Set();
     const bulk = dialog.querySelector('[data-case-bulk]');
-    const selectSuggestions = dialog.querySelector('[data-case-select]');
 
-    function updateBulk() {
-        bulk.disabled = busy || !checked.size;
-        bulk.textContent = checked.size ? `Hide checked (${checked.size})` : 'Hide checked';
+    function updateControls() {
+        const count = matching.filter(product=>product.case_label && product.store_task_visible).length;
+        bulk.disabled = busy || !count;
+        bulk.textContent = count ? `Hide displayed suggestions (${count})` : 'Hide displayed suggestions';
+        for (const control of body.querySelectorAll('[data-case-check], [data-case-id]')) {
+            control.disabled = busy;
+        }
     }
 
     function render() {
@@ -4703,33 +4705,19 @@ async function nemsOpenCaseReview() {
             <td>${product.store_task_visible ? 'Visible' : 'Hidden'}</td>
             <td>${product.case_label && product.store_task_visible ? `<label>
                 <input type="checkbox" data-case-check="${Number(product.product_id)}"
-                    ${checked.has(String(product.product_id))?'checked':''}> Check to hide</label>` : ''}
+                    aria-label="Hide ${escapeHtml(product.product_name || '')}"> Check to hide</label>` : ''}
             ${product.supplier_id ? `<button type="button" class="small secondary"
                 data-case-id="${Number(product.product_id)}" data-case-visible="${!product.store_task_visible}">
                 ${product.store_task_visible ? 'Hide' : 'Approve visibility'}</button>` : 'Assign a supplier first'}</td>
             </tr>`).join('') || '<tr><td colspan="7">No matching products.</td></tr>';
-        updateBulk();
+        updateControls();
     }
 
-    selectSuggestions.onclick = () => {
-        for (const item of matching) {
-            if (item.case_label && item.store_task_visible) checked.add(String(item.product_id));
-        }
-        render();
-    };
-    body.addEventListener('change',event=>{
-        const input = event.target.closest('[data-case-check]');
-        if (!input) return;
-        if (input.checked) checked.add(input.dataset.caseCheck);
-        else checked.delete(input.dataset.caseCheck);
-        updateBulk();
-    });
-    bulk.onclick = async () => {
-        if (busy || !checked.size || currentUser?.email!==owner) return;
-        const productIds = [...checked];
-        if (!confirm(`Hide ${productIds.length} checked product(s) for all stores?`)) return;
+    async function hideCases(productIds) {
+        if (busy || currentUser?.email!==owner) return;
         busy = true;
-        updateBulk();
+        updateControls();
+        status.textContent = 'Saving visibility…';
         try {
             const result = await api('/api/admin/case-products/hide',{
                 method:'PATCH',body:JSON.stringify({product_ids:productIds})
@@ -4738,13 +4726,27 @@ async function nemsOpenCaseReview() {
             for (const product of products) {
                 if (hidden.has(String(product.product_id))) product.store_task_visible = false;
             }
-            for (const id of hidden) checked.delete(id);
             render();
             status.textContent = `${result.updated} product(s) hidden for stores.`;
-        } catch (error) { status.textContent = error.message; }
-        finally { busy = false; updateBulk(); }
+        } catch (error) {
+            render();
+            status.textContent = error.message;
+        } finally { busy = false; updateControls(); }
+    }
+
+    body.addEventListener('change',event=>{
+        const input = event.target.closest('[data-case-check]');
+        if (!input?.checked) return;
+        void hideCases([input.dataset.caseCheck]);
+    });
+    bulk.onclick = () => {
+        const productIds = matching.filter(product=>product.case_label && product.store_task_visible)
+            .map(product=>String(product.product_id));
+        if (productIds.length && confirm(`Hide ${productIds.length} displayed suggestions for all stores?`)) {
+            void hideCases(productIds);
+        }
     };
-    updateBulk();
+    updateControls();
 
     search.addEventListener('input',render);
     includePacks.addEventListener('change',render);
@@ -4756,7 +4758,7 @@ async function nemsOpenCaseReview() {
         const visible = button.dataset.caseVisible==='true';
         if (!confirm(`${visible?'Make visible':'Hide'} ${product.product_name} for all stores?`)) return;
         busy = true;
-        button.disabled = true;
+        updateControls();
         try {
             await api('/api/admin/task-products/visibility',{
                 method:'PATCH',body:JSON.stringify({
@@ -4764,13 +4766,11 @@ async function nemsOpenCaseReview() {
                 })
             });
             product.store_task_visible = visible;
-            if (!visible) checked.delete(String(product.product_id));
             render();
             status.textContent = `${product.product_name} is now ${visible?'visible':'hidden'} for stores.`;
         } catch (error) {
             status.textContent = error.message;
-            button.disabled = false;
-        } finally { busy = false; }
+        } finally { busy = false; updateControls(); }
     });
     dialog.addEventListener('close',()=>dialog.remove(),{once:true});
     document.body.append(dialog);
