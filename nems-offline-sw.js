@@ -1,6 +1,6 @@
 'use strict';
-const CACHE='nems-offline-shell-v2';
-const SHELL=['/offline','/nems-offline.js','/nems-offline-core.js'];
+const CACHE='nems-offline-shell-v3';
+const SHELL=['/offline','/nems-offline.js','/nems-offline-core.js','/nems-keyboard.js'];
 self.addEventListener('install',event=>{event.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)));});
 self.addEventListener('activate',event=>{event.waitUntil(self.clients.claim());});
 // Cache the public encoding shell ONLY, never authentication, API responses, user data or tokens.

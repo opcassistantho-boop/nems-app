@@ -1030,7 +1030,7 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
  
             <h3>Expiration Dates and Quantities</h3>
             <p class="muted">Enter one expiration date and quantity, or add more as needed (nonnegative whole numbers per row).</p>
-            <div id="storeExpiryRows"></div>
+            <div id="storeExpiryRows" data-entry-grid></div>
             <button type="button" class="secondary small" onclick="addStoreExpiryRow()">+ Add Expiration Date</button>
  
             <div class="formactions">
@@ -2786,9 +2786,10 @@ function addStoreExpiryRow(date = '', qty = '') {
     if (holder.children.length >= 100) { showMessage('Maximum 100 expiration entries per product.', true); return; }
     const row = document.createElement('div');
     row.className = 'formgrid nems-store-expiry-row';
+    row.dataset.entryRow = '';
     row.style.marginBottom = '10px';
-    row.innerHTML = `<div><label>Expiration Date</label><input type="date" class="store-exp-date"></div>
-        <div><label>Quantity (pcs)</label><input type="number" min="0" step="1" class="store-exp-qty"></div>
+    row.innerHTML = `<div><label>Expiration Date</label><input type="date" class="store-exp-date" data-entry-column="date"></div>
+        <div><label>Quantity (pcs)</label><input type="number" min="0" step="1" class="store-exp-qty" data-entry-column="qty"></div>
         <div style="display:flex;align-items:end"><button type="button" class="secondary small" onclick="removeStoreExpiryRow(this)">Remove</button></div>`;
     row.querySelector('.store-exp-date').value = date;
     row.querySelector('.store-exp-qty').value = qty;
@@ -3882,9 +3883,9 @@ function nemsTaskProductRender() {
         const id = Number(p.product_id);
         const rows = nemsProductExpirationRows(p);
         const noStock = p._draftNoStock === undefined ? Boolean(p.no_stock) : p._draftNoStock;
-        const entries = rows.map((item, index) => `<div class="nems-exp-entry">
-          <input aria-label="Expiration date ${index+1}" type="date" data-nems-row="${index}" data-nems-kind="date" value="${escapeHtml(item.date)}" ${nemsTaskLocked || noStock ? 'disabled' : ''}>
-          <input aria-label="Quantity ${index+1}" type="number" min="0" step="1" data-nems-row="${index}" data-nems-kind="qty" value="${escapeHtml(item.qty)}" ${nemsTaskLocked || noStock ? 'disabled' : ''}>
+        const entries = rows.map((item, index) => `<div class="nems-exp-entry" data-entry-row>
+          <input aria-label="Expiration date ${index+1}" type="date" data-nems-row="${index}" data-nems-kind="date" data-entry-column="date" value="${escapeHtml(item.date)}" ${nemsTaskLocked || noStock ? 'disabled' : ''}>
+          <input aria-label="Quantity ${index+1}" type="number" min="0" step="1" data-nems-row="${index}" data-nems-kind="qty" data-entry-column="qty" value="${escapeHtml(item.qty)}" ${nemsTaskLocked || noStock ? 'disabled' : ''}>
           ${!nemsTaskLocked && !noStock && rows.length > 1 ? `<button type="button" class="secondary small" data-nems-remove-row="${index}" aria-label="Remove expiration row">Remove</button>` : ''}
         </div>`).join('');
         return `<tr data-nems-product="${id}"><td>${escapeHtml(p.sku || '')}</td>
@@ -4044,7 +4045,7 @@ function nemsStoreTaskSetup() {
         <div class="tablewrap"><table><thead><tr>
           <th>SKU</th><th>Product</th><th>Expiration Dates / Quantities</th>
           <th>Progress</th><th>Action</th></tr></thead>
-          <tbody id="nemsTaskProductRows"></tbody></table></div>
+          <tbody id="nemsTaskProductRows" data-entry-grid></tbody></table></div>
         <div class="nems-task-actions"><button type="button" id="nemsTaskSubmitProducts">Submit completed task</button></div>
       </div>`;
     appRoot.appendChild(page);
@@ -5472,6 +5473,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
     const editors = ['ADMIN','OPC','IC'];
 
     const countsPanel = el('hvContent');
+    countsPanel.dataset.entryGrid = '';
     const pageStatus = el('hvStatus');
     const dialog = document.createElement('dialog');
     dialog.setAttribute('aria-labelledby','hvDialogTitle');
@@ -5577,11 +5579,17 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
     const actualConfirmation = document.createElement('dialog');
     actualConfirmation.setAttribute('aria-labelledby','hvActualConfirmTitle');
     actualConfirmation.style.cssText = 'width:min(480px,90vw);padding:20px';
-    actualConfirmation.innerHTML = `<form method="dialog">
+    actualConfirmation.innerHTML = `<form method="dialog" data-keyboard-choices>
         <h2 id="hvActualConfirmTitle"></h2><p></p>
         <button type="submit" value="no" class="secondary" autofocus>No</button>
         <button type="submit" value="yes">Yes</button>
     </form>`;
+    actualConfirmation.addEventListener('keydown', event => {
+        if (event.key === 'Enter' &&
+            (event.repeat || event.target !== actualConfirmation.querySelector('button[value="yes"]'))) {
+            event.preventDefault();
+        }
+    });
     page.append(actualConfirmation);
 
     async function confirmActualSave(shift,active) {
@@ -5630,12 +5638,12 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
             const enabled = field==='system_count'?data.canEditSystem:canEditActual(shift)&&editing.shifts[shift];
             if (!row || !enabled) return cell(row?.[field]);
             return '<td><input type="number" min="0" step="1" max="2147483647" style="min-width:5rem" id="hvQty'+field+shift+e(row.product_id)+
-                '" data-hv-product="'+e(row.product_id)+'" data-hv-shift="'+shift+'" data-hv-field="'+field+'" aria-label="'+
+                '" data-hv-product="'+e(row.product_id)+'" data-hv-shift="'+shift+'" data-hv-field="'+field+'" data-entry-column="'+shift+field+'" aria-label="'+
                 e(shiftLabels[shift]+' '+(field==='actual'?'Actual':'System')+' for '+row.product_name)+'" value="'+e(row[field])+'"></td>';
         }
         const headings = ['Stock #','Barcode','Description',...shown.flatMap(shift=>
             ['System','Actual','Variance','Counted by','Variance Value'].map(label=>shiftLabels[shift]+' '+label))];
-        const body = [...byProduct.values()].map(row=>'<tr>'+[row.product.sku,row.product.master_barcode,row.product.product_name].map(cell).join('')+
+        const body = [...byProduct.values()].map(row=>'<tr data-entry-row>'+[row.product.sku,row.product.master_barcode,row.product.product_name].map(cell).join('')+
             shown.map(shift=>countCell(row[shift],shift,'system_count')+countCell(row[shift],shift,'actual')+
                 varianceCell(row[shift]?.variance)+cell(row[shift]?.counted_by)+varianceCell(row[shift]?.variance_value,hviMoney)).join('')+'</tr>');
         const countActions = shown.map(shift=>
@@ -6019,5 +6027,6 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
     } finally { notice.remove(); btn.disabled = false; }
 })();
 </script>
+<script src="/nems-keyboard.js" defer></script>
 </body>
 </html>
