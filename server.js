@@ -739,6 +739,7 @@ app.get(
                       $1 = ''
                       OR supplier_name = $1
                   )
+                  AND (NOT $3::boolean OR store_task_visible IS TRUE)
                   AND (
                       $2 = ''
                       OR sku ILIKE '%' || $2 || '%'
@@ -750,7 +751,7 @@ app.get(
                     product_id
                 LIMIT 300
                 `,
-                [supplier, search]
+                [supplier, search, req.user.role === 'STORE' && req.query.encoding === '1']
             );
  
             res.json(rows);
@@ -1111,6 +1112,7 @@ app.post(
                 FROM public.products
                 WHERE product_id = $1
                   AND status = 'ACTIVE'
+                  AND store_task_visible IS TRUE
                 `,
                 [productId]
             );
@@ -1120,7 +1122,7 @@ app.post(
                 return sendError(
                     res,
                     404,
-                    'Product not found'
+                    'Product is unavailable for Store Encoding.'
                 );
             }
  
@@ -2162,9 +2164,10 @@ async function enrichMonitoring(client,rows) {
 app.get('/api/products/barcode',authenticate,secureRoute(async(req,res)=>{
     const barcode=requiredText(req.query.barcode,150);
     if(!barcode)throw appError(400,'Exact barcode required');
-    const result=await pool.query(`SELECT p.* FROM public.products p WHERE p.status='ACTIVE' AND
-        (TRIM(p.master_barcode)=$1 OR EXISTS(SELECT 1 FROM public.nems_product_barcodes b WHERE b.product_id=p.product_id AND b.barcode=$1))
-        ORDER BY p.product_id`,[barcode]);
+    const result=await pool.query(`SELECT p.* FROM public.products p WHERE p.status='ACTIVE'
+        AND (NOT $2::boolean OR p.store_task_visible IS TRUE)
+        AND (TRIM(p.master_barcode)=$1 OR EXISTS(SELECT 1 FROM public.nems_product_barcodes b WHERE b.product_id=p.product_id AND b.barcode=$1))
+        ORDER BY p.product_id`,[barcode,req.user.role==='STORE']);
     // Return every exact match; the interface never auto-selects an ambiguous barcode.
     res.json(result.rows);
 }));
@@ -2189,7 +2192,7 @@ for(const [url,file] of [['/offline','nems-offline.html'],['/nems-offline.js','n
 app.get('/api/offline/bootstrap',authenticate,secureRoute(async(req,res)=>{
     if(req.user.role!=='STORE')throw appError(403,'Offline encoding is for STORE accounts');
     const [catalog,stock,archives,tasks]=await Promise.all([
-        pool.query(`SELECT product_id,sku,product_name,master_barcode,master_srp,supplier_name FROM public.products WHERE status='ACTIVE' ORDER BY supplier_name,product_name,product_id`),
+        pool.query(`SELECT product_id,sku,product_name,master_barcode,master_srp,supplier_name FROM public.products WHERE status='ACTIVE' AND store_task_visible IS TRUE ORDER BY supplier_name,product_name,product_id`),
         pool.query(`SELECT m.*,nems_revision::text AS revision FROM public.monitoring m WHERE store_email=$1 AND store_name=$2`,[req.user.email,req.user.store_name]),
         pool.query(`SELECT product_id,monitoring_snapshot->>'expiration_date' AS date FROM public.nems_expired_archive WHERE LOWER(store_email)=LOWER($1) AND restored_at IS NULL`,[req.user.email]),
         pool.query(`SELECT a.assignment_id,a.status,a.expiry_scope,sp.supplier_name,

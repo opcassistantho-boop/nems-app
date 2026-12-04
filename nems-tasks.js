@@ -916,6 +916,25 @@ module.exports = function registerTaskRoutes({
         } finally { if (client) client.release(); }
     });
  
+    app.get('/api/admin/case-products', authenticate, adminOnly, async (_req, res) => {
+        try {
+            const {rows} = await pool.query(`
+                SELECT p.product_id, p.sku, p.product_name, p.supplier_name,
+                       p.master_barcode, p.store_task_visible,
+                       (SELECT MIN(s.supplier_id) FROM public.suppliers s
+                        WHERE LOWER(TRIM(s.supplier_name)) = LOWER(TRIM(p.supplier_name))) AS supplier_id
+                FROM public.products p
+                WHERE p.status = 'ACTIVE'
+                ORDER BY p.supplier_name, p.product_name, p.product_id
+            `);
+            const explicitCase = /(?:case|carton)\s*\d+|(?:^|[^a-z0-9])(?:case|cs|box|carton|ctn)(?=$|[^a-z])/i;
+            const products = rows.map(product => ({
+                ...product, case_label: explicitCase.test(product.product_name)
+            })).filter(product => product.case_label || taskReview.possiblePack(product.product_name));
+            return res.json({products});
+        } catch (error) { return handleError(res, error, 'Could not load case and pack candidates'); }
+    });
+
     // ADMIN: Review visible and hidden products for an assigned supplier.
     app.get('/api/admin/task-products', authenticate, adminOnly, async (req, res) => {
         const supplierId = positiveId(req.query.supplier_id);

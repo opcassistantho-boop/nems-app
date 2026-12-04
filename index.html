@@ -2834,7 +2834,8 @@ async function searchEntryProducts() {
  
         const query = new URLSearchParams({
             supplier,
-            search
+            search,
+            encoding: '1'
         });
  
         entryProducts = await api(
@@ -3824,6 +3825,7 @@ function nemsTaskSetup() {
     page.innerHTML = `
         <div class="panel">
             <h2>Task Assignment</h2>
+            <button type="button" onclick="nemsOpenCaseReview()">Review cases and packs</button>
             <p class="muted">Assign monitoring tasks by supplier to one or more stores. Each creation makes a new assignment round. Previous tasks and submissions are preserved.</p>
             <form id="nemsTaskForm">
                 <div class="nems-task-grid">
@@ -4654,6 +4656,82 @@ el('nemsPasswordSetupForm').addEventListener('submit', async event => {
 });
  
  
+async function nemsOpenCaseReview() {
+    if (currentUser?.role !== 'ADMIN' || document.getElementById('nemsCaseReview')) return;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'nemsCaseReview';
+    dialog.setAttribute('aria-labelledby','nemsCaseReviewTitle');
+    dialog.style.cssText = 'width:min(1050px,94vw);max-height:86vh;padding:20px';
+    dialog.innerHTML = `<h2 id="nemsCaseReviewTitle">Review cases and packs</h2>
+        <p>Check the exact SKU and barcode before hiding a shipping case. Keep retail packs visible. Product names are review clues.</p>
+        <label>Search supplier, SKU, product or barcode <input type="search" data-case-search></label>
+        <label><input type="checkbox" data-case-packs> Include other packs (such as X12 or X24)</label>
+        <p role="status" data-case-status></p>
+        <div class="tablewrap" style="max-height:50vh;overflow:auto"><table>
+            <thead><tr><th>Supplier</th><th>SKU</th><th>Product</th><th>Barcode</th><th>Store visibility</th><th>Decision</th></tr></thead>
+            <tbody></tbody></table></div>
+        <form method="dialog"><button type="submit" class="secondary">Close</button></form>`;
+    const body = dialog.querySelector('tbody');
+    const search = dialog.querySelector('[data-case-search]');
+    const includePacks = dialog.querySelector('[data-case-packs]');
+    const status = dialog.querySelector('[data-case-status]');
+    const owner = currentUser.email;
+    let products = [];
+    let busy = false;
+
+    function render() {
+        const term = search.value.trim().toLowerCase();
+        const matching = products.filter(product => (includePacks.checked || product.case_label) &&
+            [product.supplier_name, product.sku, product.product_name, product.master_barcode]
+                .some(value => String(value ?? '').toLowerCase().includes(term)));
+        status.textContent = `${matching.length} matching product(s)`;
+        body.innerHTML = matching.map(product => `<tr>
+            <td>${escapeHtml(product.supplier_name || '')}</td><td>${escapeHtml(product.sku || '')}</td>
+            <td>${escapeHtml(product.product_name || '')}</td><td>${escapeHtml(product.master_barcode || '')}</td>
+            <td>${product.store_task_visible ? 'Visible' : 'Hidden'}</td>
+            <td>${product.supplier_id ? `<button type="button" class="small secondary"
+                data-case-id="${Number(product.product_id)}" data-case-visible="${!product.store_task_visible}">
+                ${product.store_task_visible ? 'Hide' : 'Approve visibility'}</button>` : 'Assign a supplier first'}</td>
+            </tr>`).join('') || '<tr><td colspan="6">No matching products.</td></tr>';
+    }
+
+    search.addEventListener('input',render);
+    includePacks.addEventListener('change',render);
+    body.addEventListener('click',async event=>{
+        const button = event.target.closest('[data-case-id]');
+        if (!button || busy || currentUser?.email!==owner) return;
+        const product = products.find(item=>String(item.product_id)===button.dataset.caseId);
+        if (!product) return;
+        const visible = button.dataset.caseVisible==='true';
+        if (!confirm(`${visible?'Make visible':'Hide'} ${product.product_name} for all stores?`)) return;
+        busy = true;
+        button.disabled = true;
+        try {
+            await api('/api/admin/task-products/visibility',{
+                method:'PATCH',body:JSON.stringify({
+                    supplier_id:product.supplier_id,product_ids:[product.product_id],visible
+                })
+            });
+            product.store_task_visible = visible;
+            render();
+            status.textContent = `${product.product_name} is now ${visible?'visible':'hidden'} for stores.`;
+        } catch (error) {
+            status.textContent = error.message;
+            button.disabled = false;
+        } finally { busy = false; }
+    });
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    document.body.append(dialog);
+    dialog.showModal();
+    status.textContent = 'Loading cases and packs…';
+    try {
+        const result = await api('/api/admin/case-products');
+        if (!dialog.open || currentUser?.email!==owner) return;
+        products = result.products;
+        render();
+    } catch (error) { status.textContent = error.message; }
+}
+
 // ADMIN supplier product visibility. All product categories are treated equally.
 let nemsVisibilitySupplierId = null;
 let nemsVisibilityProducts = [];
@@ -4675,7 +4753,7 @@ async function nemsOpenProductVisibility(supplierId) {
             table.parentNode.insertBefore(panel, table.nextSibling);
         }
         panel.innerHTML = `<h2>Supplier product visibility — ${escapeHtml(result.supplier.supplier_name)}</h2>
-          <p class="muted">Hide products from STORE task encoding without deleting them. Possible cases are suggestions only.</p>
+          <p class="muted">Hide selected products from My Tasks and Store Encoding. Review the exact SKU and barcode before hiding a shipping case. Retail packs can stay visible.</p>
           <div class="nems-task-grid">
             <input id="nemsVisibilitySearch" placeholder="Search SKU or product name">
             <select id="nemsVisibilityFilter"><option value="possible">Packs and duplicates (review)</option><option value="all">All products</option><option value="visible">Visible only</option><option value="hidden">Hidden only</option></select>
@@ -4783,7 +4861,7 @@ searchEntryProducts = async function() {
     const supplier = el('entrySupplier').value;
     const search = el('entrySearch').value.trim();
     try {
-        const products = await api('/api/products?' + new URLSearchParams({supplier,search}));
+        const products = await api('/api/products?' + new URLSearchParams({supplier,search,encoding:'1'}));
         if (request !== nemsEntrySearchRequest) return;
         entryProducts = products;
         const selected = el('entryProduct').value;
