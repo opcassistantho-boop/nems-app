@@ -6309,8 +6309,17 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         dateField.max = el('hvDate').max;
         dateField.value = el('hvDate').value;
         const storeField = el('hvDeclarationStore');
-        storeField.innerHTML = option('all','All stores')+el('hvStore').innerHTML;
-        storeField.value = el('hvStore').value || 'all';
+        const selectedStore = el('hvStore').value;
+        storeField.innerHTML = option('','Loading stores…');
+        storeField.disabled = true;
+        el('hvDeclarationSearch').disabled = true;
+        const stores = await api(root+'/stores');
+        if (!active()) return;
+        storeField.innerHTML = option('all','All stores')+
+            stores.map(store=>option(store.store_id,store.store_name)).join('');
+        storeField.value = stores.some(store=>String(store.store_id)===selectedStore) ? selectedStore : 'all';
+        storeField.disabled = false;
+        el('hvDeclarationSearch').disabled = false;
         const shiftField = el('hvDeclarationShift');
         shiftField.value = el('hvShift').value;
         const results = el('hvDeclarationResults');
@@ -6331,7 +6340,6 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                         row.version,row.id].map(cell).join('')+'<td>'+
                         '<button type="button" data-declaration-view="'+index+'">View image</button> '+
                         '<button type="button" class="secondary" data-declaration-pdf="'+index+'">Download PDF</button></td></tr>'))+
-                '<div id="hvDeclarationPreview" aria-live="polite"></div>'+
                 '<p class="muted">These records show when the waiver was accepted. Check count history separately to confirm a save.</p>';
             results.onclick = async event=>{
                 const button = event.target.closest('[data-declaration-view],[data-declaration-pdf]');
@@ -6339,10 +6347,24 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                 const row = data.rows[Number(button.dataset.declarationView ?? button.dataset.declarationPdf)];
                 const terms = data.terms[row.version];
                 if (button.dataset.declarationView!==undefined) {
-                    const preview = el('hvDeclarationPreview');
-                    if (terms) preview.replaceChildren(declarationImage(row,terms));
-                    else preview.textContent = 'Wording for this declaration version is unavailable.';
-                    preview.scrollIntoView({block:'nearest'});
+                    const preview = document.createElement('dialog');
+                    preview.setAttribute('data-hvi-private','');
+                    preview.setAttribute('aria-labelledby','hvDeclarationPreviewTitle');
+                    preview.style.cssText = 'width:min(900px,92vw);max-height:88vh;overflow:auto;border:1px solid #c7d2e1;border-radius:12px;padding:16px';
+                    preview.innerHTML = '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">'+
+                        '<h2 id="hvDeclarationPreviewTitle">Signed HVI declaration</h2>'+
+                        '<form method="dialog"><button type="submit" class="secondary" autofocus>Close</button></form></div>';
+                    if (terms) preview.append(declarationImage(row,terms));
+                    else preview.append('Wording for this declaration version is unavailable.');
+                    const closePreview = ()=>{ if (preview.open) preview.close(); };
+                    dialog.addEventListener('close',closePreview,{once:true});
+                    preview.addEventListener('close',()=>{
+                        dialog.removeEventListener('close',closePreview);
+                        preview.remove();
+                        if (dialog.open && button.isConnected) button.focus({preventScroll:true});
+                    },{once:true});
+                    page.append(preview);
+                    preview.showModal();
                     return;
                 }
                 button.disabled = true;
