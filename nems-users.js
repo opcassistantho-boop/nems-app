@@ -533,8 +533,7 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
  
         try {
  
-            await client.query('BEGIN');
-            await client.query('LOCK TABLE public.as_store_assignments, public.aom_store_assignments IN SHARE ROW EXCLUSIVE MODE');
+            await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
  
             const duplicate = await client.query('SELECT 1 FROM public.users WHERE LOWER(email) = $1', [email]);
  
@@ -652,6 +651,9 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
             }
  
             if (err.storeAssignmentConflict) return fail(res, 409, err.message);
+            if (['40001', '40P01'].includes(err.code)) {
+                return fail(res, 409, 'A concurrent change interrupted this save. Refresh User Management and try again.');
+            }
             console.error('[NEMS USERS create]', err);
  
             return fail(res, err.status === 422 ? 409 : 500,
@@ -696,8 +698,7 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
  
         try {
  
-            await client.query('BEGIN');
-            await client.query('LOCK TABLE public.as_store_assignments, public.aom_store_assignments IN SHARE ROW EXCLUSIVE MODE');
+            await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
  
             const existing = await client.query(
  
@@ -780,6 +781,9 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
             await client.query('ROLLBACK').catch(() => {});
  
             if (err.storeAssignmentConflict) return fail(res, 409, err.message);
+            if (['40001', '40P01'].includes(err.code)) {
+                return fail(res, 409, 'A concurrent change interrupted this save. Refresh User Management and try again.');
+            }
             console.error('[NEMS USERS update]', err);
  
             return fail(res, 500, 'Unable to update user');
