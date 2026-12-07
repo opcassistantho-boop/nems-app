@@ -1,8 +1,17 @@
-(function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory();else root.NemsOfflineCore=factory();})(globalThis,()=>{
+(function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory(require('./public/nems-expiration-date'));else root.NemsOfflineCore=factory(root.NemsExpirationDate);})(globalThis,expirationDate=>{
 'use strict';
 const iso=()=>new Date().toISOString();
 function entriesOf(p){const out=[];for(let i=1;i<=3;i++)if(p['expiration_'+i])out.push({date:String(p['expiration_'+i]).slice(0,10),qty:Number(p['qty_'+i])});for(const r of p.extra_expirations||[])out.push({date:String(r.date||r.expiration_date).slice(0,10),qty:Number(r.qty??r.quantity)});return out;}
-function validateRows(rows){if(!rows.length||rows.length>100)throw Error('Enter 1–100 expiration dates.');for(const r of rows){if(!/^\d{4}-\d{2}-\d{2}$/.test(r.date)||!Number.isFinite(Date.parse(r.date))||new Date(r.date).toISOString().slice(0,10)!==r.date||r.qty===''||r.qty==null||!Number.isInteger(Number(r.qty))||Number(r.qty)<0)throw Error('Each row needs a valid expiration date and whole-number quantity (0 or more).');}return rows.map(r=>({date:r.date,qty:Number(r.qty)}));}
+function validateRows(rows) {
+    if (!rows.length || rows.length > 100) throw Error('Enter 1–100 expiration dates.');
+    return rows.map((row,index)=>{
+        if (!expirationDate.isValid(row.date)) throw Error(`Row ${index + 1}: ${expirationDate.warning}`);
+        if (row.qty==='' || row.qty==null || !Number.isInteger(Number(row.qty)) || Number(row.qty)<0) {
+            throw Error(`Row ${index + 1}: Enter a whole-number quantity (0 or more).`);
+        }
+        return {date:row.date,qty:Number(row.qty)};
+    });
+}
 function taskPayload(rows,noStock,name,remarks,revision){if(!name.trim()||!remarks.trim()||name.length>120||remarks.length>2000)throw Error('Enter your employee name (up to 120 characters) and remarks (up to 2000).');const p={expected_revision:revision??null,no_stock:!!noStock,employee_name:name.trim(),store_remarks:remarks.trim()};const values=noStock?[]:validateRows(rows);for(let i=1;i<=3;i++){p['expiration_'+i]=values[i-1]?.date||null;p['qty_'+i]=values[i-1]?.qty??null;}p.extra_expirations=values.slice(3);return p;}
 function storePayload(rows,name,remarks,revision,product){if(!name.trim()||!remarks.trim()||name.length>120||remarks.length>2000)throw Error('Enter your employee name and remarks.');return{expected_revision:revision??null,product_id:Number(product.product_id),employee_name:name.trim(),store_remarks:remarks.trim(),store_barcode:product.master_barcode||'',srp:product.master_srp??null,expirations:validateRows(rows).map(r=>({expiration_date:r.date,quantity:r.qty}))};}
 function taskLocked(task){return task.status!=='ACTIVE'||!!task.due_at&&new Date(task.due_at).getTime()<=Date.now();}

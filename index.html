@@ -449,6 +449,12 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
 </nav>
  
 <div id="notice" class="message hidden"></div>
+<aside id="nemsEncodingReminder" class="message hidden" aria-label="Store encoding reminder"
+    style="position:fixed;right:16px;bottom:16px;z-index:1000;max-width:min(480px,90vw);box-shadow:0 3px 16px #0002">
+    <strong>Store encoding reminder</strong>
+    <p>Check the product description or SKU, expiration date, and quantity before saving. Your store is responsible for any incorrect entries.</p>
+    <button type="button" class="secondary" onclick="el('nemsEncodingReminder').classList.add('hidden')">Dismiss</button>
+</aside>
  
 <!-- ===================================== -->
 <!-- DASHBOARD -->
@@ -1194,7 +1200,8 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
  
 </div>
 </main>
- 
+
+<script src="/nems-expiration-date.js"></script>
 <script>
 'use strict';
  
@@ -1678,7 +1685,7 @@ function nemsStartSession(accessToken, user, page) {
 }
 
 function logout() {
-    document.querySelectorAll('dialog[data-nems-action][open]').forEach(dialog=>dialog.close());
+    document.querySelectorAll('dialog[data-nems-action][open],dialog[data-hvi-private][open]').forEach(dialog=>dialog.close());
     nemsReadEpoch++; nemsCatalogReads.clear();
     try { sessionStorage.removeItem(nemsSessionKey); sessionStorage.removeItem('nems-last-page'); } catch (_) {}
     nemsResetAlerts();
@@ -1769,7 +1776,9 @@ function showPage(page) {
     });
  
     clearMessage();
- 
+    el('nemsEncodingReminder').classList.toggle('hidden',
+        currentUser?.role!=='STORE' || !['monitoring','storetasks','storeentry'].includes(page));
+
     if (page === 'meetingreports') nemsMeetingLoad();
     if (page === 'dashboard') {
         refreshDashboard();
@@ -2054,8 +2063,12 @@ async function changeMonitoringEntry(button) {
                 date:form.elements.date.value, quantity:Number(form.elements.quantity.value) });
             saving = true;
             save.disabled = cancel.disabled = true;
-            status.textContent = deleting ? 'Deleting…' : 'Saving…';
             try {
+                if (!deleting) {
+                    if (!NemsExpirationDate.isValid(payload.date)) throw Error(NemsExpirationDate.warning);
+                    if (currentUser?.role==='STORE' && !await NemsExpirationDate.confirmExpired([payload.date])) return;
+                }
+                status.textContent = deleting ? 'Deleting…' : 'Saving…';
                 const result = await api(url, { method:deleting ? 'DELETE' : 'PATCH', body:JSON.stringify(payload) });
                 const restorePosition = nemsSavePosition(button);
                 dialog.close();
@@ -2922,6 +2935,8 @@ el('storeForm').addEventListener('submit', async event => {
             expiration_date: row.querySelector('.store-exp-date').value,
             quantity: row.querySelector('.store-exp-qty').value
         }));
+    const invalidDate = entries.findIndex(item => item.expiration_date && !NemsExpirationDate.isValid(item.expiration_date));
+    if (invalidDate!==-1) return showMessage(`Row ${invalidDate + 1}: ${NemsExpirationDate.warning}`, true);
     if (entries.some(item => !item.expiration_date || item.quantity === '')) {
         showMessage('Complete both the expiration date and quantity for every row.', true);
         return;
@@ -2939,6 +2954,7 @@ el('storeForm').addEventListener('submit', async event => {
     const button = el('storeSaveBtn');
     button.disabled = true;
     try {
+        if (!await NemsExpirationDate.confirmExpired(entries.map(item=>item.expiration_date))) return;
         const saved=await api('/api/store/monitoring', {method:'POST', body:JSON.stringify(payload)});
         nemsEntryRevision=saved.revision;
         showMessage(saved.task_warning?'Saved. '+saved.task_warning:'Store monitoring saved successfully.');
@@ -4046,6 +4062,8 @@ async function nemsSaveTaskProduct(productId) {
     const noStock = p._draftNoStock === undefined ? Boolean(p.no_stock) : p._draftNoStock;
     const rows = noStock ? [] : nemsProductExpirationRows(p).filter(item => item.date || item.qty !== '');
     if (!noStock && !rows.length) return showMessage('Enter at least one expiration date and quantity.', true);
+    const invalidDate = rows.findIndex(item => item.date && !NemsExpirationDate.isValid(item.date));
+    if (invalidDate!==-1) return showMessage(`Row ${invalidDate + 1}: ${NemsExpirationDate.warning}`, true);
     for (const item of rows) {
         if (!item.date || item.qty === '' || !Number.isInteger(Number(item.qty)) ||
             Number(item.qty) < 0)
@@ -4063,6 +4081,7 @@ async function nemsSaveTaskProduct(productId) {
     const restorePosition=nemsSavePosition(row);
     nemsStoreTasksBusy = true;
     try {
+        if (!await NemsExpirationDate.confirmExpired(rows.map(item=>item.date))) return;
         const saved=await api(`/api/store/tasks/${nemsActiveTaskId}/products/${productId}`, {
             method: 'PUT', body: JSON.stringify(payload)
         });
@@ -5703,6 +5722,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
             <button type="button" id="hvLoad">Load counts</button>
             <button type="button" id="hvCompliance">View compliance</button>
             <button type="button" id="hvHistory">View history</button>
+            <button type="button" id="hvDeclarations" class="hidden">View signed declarations</button>
             <button type="button" id="hvFileHistory" class="hidden">Import / download history</button>
             <button type="button" id="hvManageStores">Manage stores</button>
             <button type="button" id="hvAddProduct">Add product</button>
@@ -5733,6 +5753,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
     page.append(dialog);
     const content = el('hvDialogBody');
     function openDialog(title,action) {
+        dialog.toggleAttribute('data-hvi-private',title==='Signed HVI declarations');
         el('hvDialogTitle').textContent = title;
         content.replaceChildren();
         el('hvDialogStatus').textContent = '';
@@ -6228,6 +6249,45 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                 new Date(row.recorded_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'})].map(cell).join('')+'</tr>'));
         if (!rows.length) return 'No imports or downloads recorded for this store and date.';
     });
+    bindDialog('hvDeclarations','Signed HVI declarations',()=>async active=>{
+        const query = parameters();
+        query.set('shift',el('hvShift').value);
+        const data = await api(root+'/declarations?'+query);
+        if (!active()) return;
+        if (!data.rows.length) return 'No signed declarations for the selected store, date and shift.';
+        content.innerHTML = '<p>'+e(data.store)+' · '+e(data.date)+'</p>'+
+            '<button type="button" id="hvDeclarationsDownload">Download Excel</button>'+
+            table(['Signed by','NEMS account','Shift','Accepted at (PH)','Version','Record ID'],data.rows.map(row=>
+                '<tr>'+[row.full_name,row.actor,shiftLabels[row.shift],
+                    new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}),
+                    row.version,row.id].map(cell).join('')+'</tr>'))+
+            Object.entries(data.terms).map(([version,lines])=>
+                '<details><summary>View declaration wording · Version '+e(version)+'</summary>'+
+                lines.map(line=>'<p>'+e(line)+'</p>').join('')+'</details>').join('')+
+            '<p class="muted">These records show when the waiver was accepted. Check count history separately to confirm a save.</p>';
+        const download = el('hvDeclarationsDownload');
+        download.onclick = async()=>{
+            download.disabled = true;
+            try {
+                const response = await fetch(root+'/declarations?'+query+'&format=xlsx',{
+                    headers:{Authorization:'Bearer '+token},cache:'no-store'
+                });
+                if (!response.ok) throw Error('Could not download the signed declarations.');
+                const blob = await response.blob();
+                if (!active() || !dialog.open) return;
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'NEMS_HVI_Declarations_'+query.get('date')+'_'+query.get('shift')+'.xlsx';
+                link.click();
+                setTimeout(()=>URL.revokeObjectURL(url),1000);
+            } catch (error) {
+                if (active() && dialog.open) showWarning(error.message,dialog);
+            } finally {
+                download.disabled = false;
+            }
+        };
+    });
     bindDialog('hvHistory','Count history',()=>showHistory);
     bindDialog('hvCompliance','Store compliance',()=>showCompliance);
     bindDialog('hvManageStores','Manage stores',()=>manageStores);
@@ -6240,6 +6300,10 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         countsPanel.replaceChildren();
         if (!currentUser) return;
         const canManage = editors.includes(currentUser.role);
+        const ownOpcAccount = currentUser.role==='ADMIN' &&
+            currentUser.email?.toLowerCase()==='opcassistant.ho@cardindogrosir.com';
+        el('hvDeclarations').classList.toggle('hidden',
+            !['HEAD','IC','OPC'].includes(currentUser.role) && !ownOpcAccount);
         for (const id of ['hvManageStores','hvManageProducts','hvFileHistory','hvAddProduct']) el(id).classList.toggle('hidden',!canManage);
         const current = el('hvStore').value;
         const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());

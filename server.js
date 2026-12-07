@@ -5,6 +5,7 @@ const express = require('express');
 const { Pool } = require('pg');
 const path = require('path');
 const XLSX = require('xlsx');
+const expirationDate = require('./public/nems-expiration-date');
 const lateEncoding=require('./nems-late-encoding');
 const {pageQuery:scalePageQuery,createServices}=require('./nems-scale');
  
@@ -1031,10 +1032,8 @@ app.post(
             const date = entry.expiration_date;
             const qty = entry.quantity;
             if ((date == null || date === '') && (qty == null || qty === '')) continue;
-            if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-                Number.isNaN(Date.parse(date + 'T00:00:00Z')) ||
-                new Date(date + 'T00:00:00Z').toISOString().slice(0, 10) !== date) {
-                return sendError(res, 400, `Invalid expiration date ${i + 1}`);
+            if (!expirationDate.isValid(date)) {
+                return sendError(res, 400, `Row ${i + 1}: ${expirationDate.warning}`);
             }
             const number = Number(qty);
             if (qty == null || qty === '' || !Number.isInteger(number) || number < 0) {
@@ -3029,11 +3028,9 @@ app.all(monitoringEntryPath, authenticate, secureRoute(async (req, res) => {
         if (deleting) {
             await client.query('DELETE FROM public.monitoring WHERE monitoring_id=$1', [row.monitoring_id]);
         } else {
-            const parsedDate = new Date(String(date) + 'T00:00:00Z');
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date)) || !Number.isFinite(+parsedDate)
-                || dateKey(parsedDate) !== date || date.startsWith('0000')
-                || !Number.isInteger(quantity) || quantity < 1 || quantity > 2147483647) {
-                throw appError(400, 'Enter a valid expiration date and a positive whole quantity.');
+            if (!expirationDate.isValid(date)) throw appError(400, expirationDate.warning);
+            if (!Number.isInteger(quantity) || quantity < 1 || quantity > 2147483647) {
+                throw appError(400, 'Enter a positive whole quantity.');
             }
             const entries = stockDates(row, 'monitoring');
             const matches = entries.filter(entry => entry.date === previousDate);

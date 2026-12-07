@@ -24,6 +24,22 @@ function systemImportHeader(row) {
 function normalizedDescription(value) {
     return String(value??'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 }
+const declarationV1 = [
+    "DAILY HIGH VALUE INVENTORY (HVI)",
+    "DECLARATION OF ACCURACY, HONESTY, AND ACCOUNTABILITY",
+    "I hereby declare that, in accomplishing the Daily High Value Inventory (HVI), all information, quantities, and inventory data I provide are based on my actual physical count and are true and accurate to the best of my knowledge.",
+    "I understand that any deliberate falsification, manipulation, concealment, unauthorized alteration, or misrepresentation of inventory records constitutes a serious violation of company policies and may subject me to appropriate administrative action, subject to company rules, due process, and applicable laws.",
+    "I further acknowledge my responsibility to:",
+    "Ensure that all HVI items are physically counted and properly recorded.",
+    "Immediately report any shortage, excess, loss, or unexplained discrepancy.",
+    "Provide truthful explanations and supporting documentation for all variances.",
+    "Maintain the integrity and confidentiality of inventory records.",
+    "Properly endorse all outstanding inventory matters during shift turnover.",
+    "Cooperate in subsequent validation, investigation, or audit conducted by authorized personnel.",
+    "I understand that the submission of inaccurate or fraudulent information may result in appropriate administrative and other lawful consequences.",
+    "I AGREE AND ACCEPT THE DECLARATION OF ACCOUNTABILITY.",
+    "By proceeding, I acknowledge that I have read, understood, and accepted the responsibilities stated above."
+];
 const shifts = ['OPENING', 'CLOSING'];
 const managers = ['AS', 'AOM'];
 const editors = ['ADMIN', 'OPC', 'IC'];
@@ -301,6 +317,42 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         )`).catch(error=>{ declarationsReady = undefined; throw error; });
         return declarationsReady;
     }
+
+    route('get','/declarations',async(req,res)=>{
+        const {role,email} = req.user;
+        const ownOpcAccount = role==='ADMIN' && email?.toLowerCase()==='opcassistant.ho@cardindogrosir.com';
+        if (!['HEAD','IC','OPC'].includes(role) && !ownOpcAccount) {
+            throw appError(403,'High-Value declarations are restricted to HEAD, IC and OPC.');
+        }
+        const id = validateId(req.query.store), day = inventoryDate(req.query.date);
+        const shift = req.query.shift || 'BOTH';
+        if (shift!=='BOTH' && !shifts.includes(shift)) throw appError(400,'Select a shift');
+        const selected = await store(pool,req.user,id);
+        await ensureDeclarations();
+        const {rows} = await pool.query(`SELECT id::text, actor, full_name, shift, version, accepted_at
+            FROM public.nems_hv_declarations
+            WHERE store_id=$1 AND inventory_date=$2 AND ($3='BOTH' OR shift=$3)
+            ORDER BY accepted_at DESC,id`,[id,day,shift]);
+        if (req.query.format!=='xlsx') {
+            return res.json({store:selected.store_name,date:day,rows,terms:{1:declarationV1}});
+        }
+        const workbook = XLSX.utils.book_new();
+        const history = XLSX.utils.aoa_to_sheet([
+            ['Store','Inventory date','Shift','Signed by','NEMS account','Accepted at (PH time)','Version','Record ID'],
+            ...rows.map(row=>[selected.store_name,day,row.shift,row.full_name,row.actor,
+                new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}),row.version,row.id])
+        ]);
+        history['!cols'] = [32,17,12,28,38,25,10,39].map(wch=>({wch}));
+        XLSX.utils.book_append_sheet(workbook,history,'Signed declarations');
+        const terms = XLSX.utils.aoa_to_sheet([['Declaration wording - Version 1'],...declarationV1.map(line=>[line])]);
+        terms['!cols'] = [{wch:100}];
+        XLSX.utils.book_append_sheet(workbook,terms,'Declaration wording');
+        res.set({
+            'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition':'attachment; filename="NEMS_HVI_Declarations_'+id+'_'+day+'_'+shift+'.xlsx"'
+        });
+        res.send(XLSX.write(workbook,{bookType:'xlsx',type:'buffer'}));
+    });
 
     route('post','/declaration',async(req,res)=>{
         if (!actualRoles.includes(req.user.role)) throw appError(403,'Actual count entry is unavailable for this role');

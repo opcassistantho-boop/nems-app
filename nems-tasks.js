@@ -2,6 +2,7 @@
 const transactionLocks = require('./nems-transaction-locks');
 const taskReview=require('./nems-task-review');
 const {randomUUID}=require('crypto');
+const expirationDate = require('./public/nems-expiration-date');
  
 // One in-app alert per store for this creation batch, committed with the tasks.
 async function queueTaskAssignmentAlerts(client,created,actor){
@@ -697,9 +698,8 @@ module.exports = function registerTaskRoutes({
         for (let i = 1; i <= 3; i++) {
             const d = b[`expiration_${i}`] || null;
             const q = b[`qty_${i}`] === '' || b[`qty_${i}`] == null ? null : Number(b[`qty_${i}`]);
-            if (d !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(d) ||
-                Number.isNaN(Date.parse(d)) || new Date(d).toISOString().slice(0,10) !== d))
-                return fail(res, 400, `Invalid expiration date ${i}`);
+            if (d !== null && !expirationDate.isValid(d))
+                return fail(res, 400, `Row ${i}: ${expirationDate.warning}`);
             if (q !== null && (!Number.isInteger(q) || q < 0))
                 return fail(res, 400, `Invalid quantity ${i} (nonnegative whole number)`);
             if ((d === null) !== (q === null))
@@ -712,9 +712,8 @@ module.exports = function registerTaskRoutes({
             const item = extras[i];
             const d = item?.date;
             const q = Number(item?.qty);
-            if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d) ||
-                Number.isNaN(Date.parse(d)) || new Date(d).toISOString().slice(0,10) !== d ||
-                !Number.isInteger(q) || q < 0 || item?.qty === '') {
+            if (!expirationDate.isValid(d)) return fail(res, 400, `Row ${i + 4}: ${expirationDate.warning}`);
+            if (!Number.isInteger(q) || q < 0 || item?.qty == null || item.qty === '') {
                 return fail(res, 400, `Invalid additional expiration row ${i + 4}`);
             }
         }
