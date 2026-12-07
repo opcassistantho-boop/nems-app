@@ -1,4 +1,5 @@
 'use strict';
+const transactionLocks = require('./nems-transaction-locks');
 
 const { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } = require('node:crypto');
 const { promisify } = require('node:util');
@@ -37,7 +38,7 @@ module.exports = function createLocalAuth(pool, publicUrl) {
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
-            await client.query("SELECT pg_advisory_xact_lock(hashtext('nems-local-auth-schema'))");
+            await transactionLocks.acquire(client, 'local-auth-schema');
             await client.query(`
                 CREATE SCHEMA IF NOT EXISTS nems_auth;
                 REVOKE ALL ON SCHEMA nems_auth FROM PUBLIC;

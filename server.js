@@ -1,4 +1,5 @@
 'use strict';
+const transactionLocks = require('./nems-transaction-locks');
  
 const express = require('express');
 const { Pool } = require('pg');
@@ -2096,7 +2097,7 @@ function dateKey(v) { return v instanceof Date ? v.toISOString().slice(0,10) : S
 function expiryDays(v) { return Math.round((Date.parse(dateKey(v)+'T00:00:00Z')-Date.parse(businessDate()+'T00:00:00Z'))/86400000); }
 function appError(status,message) { const e=new Error(message); e.status=status; return e; }
 async function lockProduct(client,email,id) {
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`nems-stock:${cleanEmail(email)}:${id}`]);
+    await transactionLocks.acquire(client, `stock:${cleanEmail(email)}:${id}`);
 }
 async function assertDatesNotArchived(client,email,id,dates) {
     if (!dates.length) return;
@@ -2175,7 +2176,7 @@ app.post('/api/admin/products/:id/barcodes',authenticate,adminOnly,secureRoute(a
     const id=validId(req.params.id),barcode=requiredText(req.body.barcode,150);
     if(!id||!barcode)throw appError(400,'Product ID and barcode required');
     const value=await transaction(async c=>{
-        await c.query('LOCK TABLE public.products, public.nems_product_barcodes IN SHARE ROW EXCLUSIVE MODE');
+        await transactionLocks.acquire(c, 'product-barcodes');
         const p=await c.query('SELECT 1 FROM public.products WHERE product_id=$1',[id]);
         if(!p.rowCount)throw appError(404,'Product not found');
         const conflict=await c.query(`SELECT product_id FROM public.products WHERE TRIM(master_barcode)=$1 AND product_id<>$2
@@ -2531,8 +2532,7 @@ let overdueBusy=false,overdueLastRun=0;
 async function scanOverdueTasks() {
     if(overdueBusy||Date.now()-overdueLastRun<60000)return;overdueBusy=true;overdueLastRun=Date.now();
     try{await transaction(async c=>{
-        const acquired=await c.query("SELECT pg_try_advisory_xact_lock(hashtextextended('nems-overdue-worker',0)) AS acquired");
-        if(!acquired.rows[0]?.acquired)return;
+        if (!await transactionLocks.tryAcquire(c, 'overdue-worker')) return;
         // Set-based work avoids a query and task-row lock for every overdue assignment.
         const eligible=`SELECT DISTINCT a.assignment_id,s.store_name,s.store_email,sp.supplier_name,
             COALESCE(a.due_at,((a.due_date+1)::timestamp AT TIME ZONE 'Asia/Manila')) AS due_at,LOWER(u.email) AS recipient_email
@@ -3197,6 +3197,7 @@ const PORT = Number(
 );
  
 async function startServer() {
+    await transactionLocks.initialize(pool);
     if (localAuth) await localAuth.initialize();
     if (process.env.NEMS_DISABLE_BACKGROUND_JOBS !== 'true') {
         setImmediate(() => void meetingReports.tick());

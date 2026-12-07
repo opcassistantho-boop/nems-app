@@ -1,4 +1,5 @@
 'use strict';
+const transactionLocks = require('./nems-transaction-locks');
 const crypto=require('crypto');
 const MAX_FILE=5*1024*1024,MAX_TOTAL=10*1024*1024,MAX_COUNT=3;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -47,7 +48,7 @@ module.exports=function createAttachments({pool,app,express,authenticate,secureR
    if(!(await accessibleStores(pool,req.user)).length)throw appError(403,'No authorized store conversations');
    let name;try{name=decodeURIComponent(req.get('X-File-Name')||'');}catch(_){throw appError(400,'Invalid filename');}
    const f=inspect(name,req.body),id=crypto.randomUUID(),client=await pool.connect();
-   try{await client.query('BEGIN');await client.query("SELECT pg_advisory_xact_lock(hashtextextended('nems-message-files-quota',0))");
+   try{await client.query('BEGIN');await transactionLocks.acquire(client, 'message-files-quota');
      // Only abandoned uploads are removed; files attached to messages are retained.
      await client.query(`DELETE FROM public.nems_message_files f WHERE f.file_id IN (SELECT x.file_id FROM public.nems_message_files x WHERE x.created_at<NOW()-INTERVAL '24 hours' AND NOT EXISTS(SELECT 1 FROM public.nems_message_file_links l WHERE l.file_id=x.file_id) ORDER BY x.created_at LIMIT 50)`);
      const used=Number((await client.query(`SELECT COALESCE(SUM(size_bytes),0)::text AS bytes FROM public.nems_message_files`)).rows[0].bytes);

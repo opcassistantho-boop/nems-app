@@ -37,7 +37,7 @@ function analyze(rows,supplierIds){
  return {token,products:candidates,total_products:rows.length};
 }
 async function readProducts(c,ids,lock=false){
- const result=await c.query(`SELECT p.product_id,p.sku,p.product_name,p.supplier_name,p.master_barcode,p.landed_cost,p.store_task_visible,p.xmin::text AS revision,
+ const result=await c.query(`SELECT p.product_id,p.sku,p.product_name,p.supplier_name,p.master_barcode,p.landed_cost,p.store_task_visible,md5(to_jsonb(p)::text) AS revision,
    (SELECT MIN(sp.supplier_id) FROM public.suppliers sp WHERE sp.supplier_id=ANY($1::bigint[]) AND LOWER(TRIM(sp.supplier_name))=LOWER(TRIM(p.supplier_name))) AS supplier_id
    FROM public.products p WHERE p.status='ACTIVE' AND EXISTS(SELECT 1 FROM public.suppliers sp WHERE sp.supplier_id=ANY($1::bigint[]) AND LOWER(TRIM(sp.supplier_name))=LOWER(TRIM(p.supplier_name)))
    ORDER BY p.product_id ${lock?'FOR UPDATE OF p':''}`,[ids]);return result.rows;

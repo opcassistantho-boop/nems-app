@@ -5,7 +5,7 @@ const eligible=(action,t)=>action==='CANCEL'?t.display_status!=='CANCELLED':['OV
 function selection(body){
  if(!Array.isArray(body.assignments)||!body.assignments.length||body.assignments.length>1000)throw fault(400,'Select between 1 and 1000 store assignments');
  const rows=body.assignments.map(r=>({assignment_id:id(r?.assignment_id),revision:String(r?.revision||'')}));
- if(rows.some(r=>!r.assignment_id||!/^\d+$/.test(r.revision))||new Set(rows.map(r=>r.assignment_id)).size!==rows.length)throw fault(400,'Invalid selection. Refresh task details and select stores again.');
+ if(rows.some(r=>!r.assignment_id||!/^[a-f0-9]{32}$/.test(r.revision))||new Set(rows.map(r=>r.assignment_id)).size!==rows.length)throw fault(400,'Invalid selection. Refresh task details and select stores again.');
  return rows;
 }
 module.exports=function registerTaskControls({app,pool,authenticate,adminOnly,secureRoute,transaction,taskTrackerSQL,scalePageQuery,notify,accessibleStores}){
@@ -34,7 +34,7 @@ module.exports=function registerTaskControls({app,pool,authenticate,adminOnly,se
   if(rounds.length&&!rounds.some(r=>r.round_key===round))throw fault(400,'Choose a valid assignment round');
   const {sql,args}=taskTrackerSQL(req.user,{supplier:supplierId});
   args.push(round);
-  const rows=(await pool.query(`SELECT t.*,a.xmin::text AS revision,
+  const rows=(await pool.query(`SELECT t.*,md5(to_jsonb(a)::text) AS revision,
     (SELECT to_jsonb(x) FROM (SELECT employee_name,explanation,submitted_at FROM public.nems_task_overdue_explanations e WHERE e.assignment_id=t.assignment_id ORDER BY submitted_at DESC LIMIT 1) x) AS explanation,
     (SELECT to_jsonb(x) FROM (SELECT action_type,reason,actor_email,new_due_at,created_at FROM public.nems_task_admin_actions h WHERE h.assignment_id=t.assignment_id ORDER BY created_at DESC,action_id DESC LIMIT 1) x) AS admin_note
     FROM (${sql}) t JOIN public.nems_task_assignments a ON a.assignment_id=t.assignment_id WHERE COALESCE(a.assignment_batch::text,'legacy')=$${args.length} ORDER BY t.store_name,t.assignment_id LIMIT 1001`,args)).rows;
@@ -51,7 +51,7 @@ module.exports=function registerTaskControls({app,pool,authenticate,adminOnly,se
   const result=await transaction(async c=>{
    const ids=chosen.map(r=>r.assignment_id);
    const locked=(await c.query(`SELECT a.assignment_id,a.store_id,a.status,
-    COALESCE(a.due_at,((a.due_date+1)::timestamp AT TIME ZONE 'Asia/Manila')) AS due_at,a.xmin::text AS revision
+    COALESCE(a.due_at,((a.due_date+1)::timestamp AT TIME ZONE 'Asia/Manila')) AS due_at,md5(to_jsonb(a)::text) AS revision
     FROM public.nems_task_assignments a WHERE a.supplier_id=$1 AND a.assignment_id=ANY($2::bigint[]) ORDER BY a.assignment_id FOR UPDATE`,[supplierId,ids])).rows;
    if(locked.length!==chosen.length)throw fault(409,'A selected assignment is missing or belongs to another supplier. Refresh details.');
    const {sql,args}=taskTrackerSQL(req.user,{supplier:supplierId});

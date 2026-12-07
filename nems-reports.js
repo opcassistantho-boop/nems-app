@@ -1,4 +1,5 @@
 'use strict';
+const transactionLocks = require('./nems-transaction-locks');
 // Privileged server module. No browser/database public access policies are required.
 const TZ='Asia/Manila', OVERDUE_START='2026-11-30';
 const email=v=>String(v||'').trim().toLowerCase();
@@ -177,8 +178,7 @@ function registerReports({app,pool,authenticate,adminOnly,secureRoute,transactio
   busy=true;lastTick=Date.now();
   try{await transaction(async c=>{
    await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-   const lock=(await c.query("SELECT pg_try_advisory_xact_lock(hashtextextended('nems-meeting-reports',0)) AS locked")).rows[0];
-   if(!lock?.locked)return;
+   if (!await transactionLocks.tryAcquire(c, 'meeting-reports')) return;
    const now=Date.now(),key=month(now);
    await capture(c,now);
    const snapshots=(await c.query(`SELECT s.* FROM public.nems_meeting_snapshots s WHERE s.month_key<$1::date

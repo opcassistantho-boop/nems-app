@@ -1,4 +1,5 @@
 'use strict';
+const transactionLocks = require('./nems-transaction-locks');
 const taskReview=require('./nems-task-review');
 const {randomUUID}=require('crypto');
  
@@ -231,7 +232,7 @@ module.exports = function registerTaskRoutes({
                 }
  
                 // Serialize task creation so concurrent admins cannot create duplicate pairs.
-                await client.query("SELECT pg_advisory_xact_lock(hashtextextended('nems-task-create',0))");
+                await transactionLocks.acquire(client, 'task-create');
                 const visibilityReview=await taskReview.applyReview(client, body.product_review, supplierIds);
                 const assignmentBatch=randomUUID();
                 const result=await client.query(`
