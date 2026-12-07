@@ -6255,11 +6255,12 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         const context = canvas.getContext('2d');
         const sections = [
             [terms[0],24,true],[terms[1],32,true],
-            ['Declarant: '+row.full_name,29,true],
             ['Store: '+row.store_name+' | Inventory date: '+row.inventory_date,22,false],
             ['Shift: '+shiftLabels[row.shift]+' | Accepted (PH): '+new Date(row.accepted_at)
                 .toLocaleString('en-PH',{timeZone:'Asia/Manila'}),22,false],
-            ...terms.slice(2).map((line,index)=>[(index>=3 && index<=8 ? (index-2)+'. ' : '')+line,22,false]),
+            ...terms.slice(2,-2).map((line,index)=>[(index>=3 && index<=8 ? (index-2)+'. ' : '')+line,22,false]),
+            ['Full name: '+row.full_name,29,true],
+            ...terms.slice(-2).map(line=>[line,22,false]),
             ['NEMS account: '+row.actor+' | Version: '+row.version,19,false],['Record ID: '+row.id,19,false]
         ];
         const lines = sections.map(([text,size,bold])=>{

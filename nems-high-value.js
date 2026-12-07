@@ -385,14 +385,17 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         });
         doc.font('Helvetica-Bold').fontSize(10).fillColor('#234d78').text(declarationV1[0]);
         doc.moveDown(.4).fontSize(17).text(declarationV1[1]);
-        doc.moveDown(.8).fontSize(13).fillColor('#17293d').text('Declarant: '+row.full_name);
+        doc.moveDown(.8).fillColor('#17293d');
         doc.font('Helvetica').fontSize(10);
         doc.text('Store: '+row.store_name+'  |  Inventory date: '+row.day+'  |  Shift: '+row.shift);
         doc.text('Accepted (PH): '+new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}));
         doc.moveDown(.8);
-        declarationV1.slice(2).forEach((line,index)=>{
+        declarationV1.slice(2,-2).forEach((line,index)=>{
             doc.text(index>=3 && index<=8 ? (index-2)+'. '+line : line,{lineGap:2}).moveDown(.45);
         });
+        doc.font('Helvetica-Bold').fontSize(13).text('Full name: '+row.full_name).moveDown(.45);
+        doc.font('Helvetica').fontSize(10);
+        for (const line of declarationV1.slice(-2)) doc.text(line,{lineGap:2}).moveDown(.45);
         doc.moveDown(.5).fontSize(8).fillColor('#47576a')
             .text('NEMS account: '+row.actor+'  |  Version: '+row.version)
             .text('Record ID: '+row.id);
