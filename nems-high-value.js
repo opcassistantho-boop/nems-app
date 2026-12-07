@@ -388,17 +388,19 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         doc.moveDown(.8).fillColor('#17293d');
         doc.font('Helvetica').fontSize(10);
         doc.text('Store: '+row.store_name+'  |  Inventory date: '+row.day+'  |  Shift: '+row.shift);
-        doc.text('Accepted (PH): '+new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}));
         doc.moveDown(.8);
         declarationV1.slice(2,-2).forEach((line,index)=>{
             doc.text(index>=3 && index<=8 ? (index-2)+'. '+line : line,{lineGap:2}).moveDown(.45);
         });
-        doc.font('Helvetica-Bold').fontSize(13).text('Full name: '+row.full_name).moveDown(.45);
-        doc.font('Helvetica').fontSize(10);
+        doc.font('Helvetica-Bold').fontSize(13).text(row.full_name,{underline:true}).moveDown(.45);
+        doc.font('Helvetica').fontSize(10)
+            .text('Signed on (PH): '+new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}))
+            .moveDown(.45);
         for (const line of declarationV1.slice(-2)) doc.text(line,{lineGap:2}).moveDown(.45);
         doc.moveDown(.5).fontSize(8).fillColor('#47576a')
             .text('NEMS account: '+row.actor+'  |  Version: '+row.version)
-            .text('Record ID: '+row.id);
+            .text('Record ID: '+row.id)
+            .text('PDF download requested (PH): '+new Date().toLocaleString('en-PH',{timeZone:'Asia/Manila'}));
         doc.end();
         res.set({'Content-Type':'application/pdf',
             'Content-Disposition':'attachment; filename="NEMS_HVI_Declaration_'+id+'.pdf"'});

@@ -6256,14 +6256,15 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         const sections = [
             [terms[0],24,true],[terms[1],32,true],
             ['Store: '+row.store_name+' | Inventory date: '+row.inventory_date,22,false],
-            ['Shift: '+shiftLabels[row.shift]+' | Accepted (PH): '+new Date(row.accepted_at)
-                .toLocaleString('en-PH',{timeZone:'Asia/Manila'}),22,false],
+            ['Shift: '+shiftLabels[row.shift],22,false],
             ...terms.slice(2,-2).map((line,index)=>[(index>=3 && index<=8 ? (index-2)+'. ' : '')+line,22,false]),
-            ['Full name: '+row.full_name,29,true],
+            [row.full_name,29,true,true],
+            ['Signed on (PH): '+new Date(row.accepted_at)
+                .toLocaleString('en-PH',{timeZone:'Asia/Manila'}),22,false],
             ...terms.slice(-2).map(line=>[line,22,false]),
             ['NEMS account: '+row.actor+' | Version: '+row.version,19,false],['Record ID: '+row.id,19,false]
         ];
-        const lines = sections.map(([text,size,bold])=>{
+        const lines = sections.map(([text,size,bold,underline])=>{
             const font = (bold?'bold ':'')+size+'px sans-serif';
             context.font = font;
             const wrapped = [''];
@@ -6272,7 +6273,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                 if (context.measureText(next).width>980 && wrapped.at(-1)) wrapped.push(word);
                 else wrapped[wrapped.length-1] = next;
             }
-            return {font,size,wrapped};
+            return {font,size,wrapped,underline};
         });
         canvas.height = 120+lines.reduce((height,line)=>height+line.wrapped.length*(line.size+8)+12,0);
         context.fillStyle = '#fff';
@@ -6280,10 +6281,11 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         context.fillStyle = '#183a5e';
         context.textBaseline = 'top';
         let y = 60;
-        for (const {font,size,wrapped} of lines) {
+        for (const {font,size,wrapped,underline} of lines) {
             context.font = font;
             for (const line of wrapped) {
                 context.fillText(line,60,y,980);
+                if (underline) context.fillRect(60,y+size+2,Math.min(980,context.measureText(line).width),2);
                 y += size+8;
             }
             y += 12;
