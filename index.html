@@ -6259,10 +6259,12 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
             ['Shift: '+shiftLabels[row.shift],22,false],
             ...terms.slice(2,-2).map((line,index)=>[(index>=3 && index<=8 ? (index-2)+'. ' : '')+line,22,false]),
             [row.full_name,29,true,true],
-            ['Signed on (PH): '+new Date(row.accepted_at)
+            ['Declaration confirmed on (PH): '+new Date(row.accepted_at)
                 .toLocaleString('en-PH',{timeZone:'Asia/Manila'}),22,false],
-            ...terms.slice(-2).map(line=>[line,22,false]),
-            ['NEMS account: '+row.actor+' | Version: '+row.version,19,false],['Record ID: '+row.id,19,false]
+            ['☑ '+terms.at(-2),22,false],
+            [terms.at(-1),22,false],
+            ['NEMS account: '+row.actor+' | Version: '+row.version,19,false],['Record ID: '+row.id,19,false],
+            ['Viewed on (PH): '+new Date().toLocaleString('en-PH',{timeZone:'Asia/Manila'}),19,false]
         ];
         const lines = sections.map(([text,size,bold,underline])=>{
             const font = (bold?'bold ':'')+size+'px sans-serif';
