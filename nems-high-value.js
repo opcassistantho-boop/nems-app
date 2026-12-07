@@ -324,22 +324,26 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         if (!['HEAD','IC','OPC'].includes(role) && !ownOpcAccount) {
             throw appError(403,'High-Value declarations are restricted to HEAD, IC and OPC.');
         }
-        const id = validateId(req.query.store), day = inventoryDate(req.query.date);
+        const id = req.query.store==='all' ? null : validateId(req.query.store);
+        const day = inventoryDate(req.query.date);
         const shift = req.query.shift || 'BOTH';
         if (shift!=='BOTH' && !shifts.includes(shift)) throw appError(400,'Select a shift');
-        const selected = await store(pool,req.user,id);
+        const selected = id===null ? null : await store(pool,req.user,id);
         await ensureDeclarations();
-        const {rows} = await pool.query(`SELECT id::text, actor, full_name, shift, version, accepted_at
-            FROM public.nems_hv_declarations
-            WHERE store_id=$1 AND inventory_date=$2 AND ($3='BOTH' OR shift=$3)
-            ORDER BY accepted_at DESC,id`,[id,day,shift]);
+        const {rows} = await pool.query(`SELECT d.id::text, d.actor, d.full_name, d.shift,
+            d.version, d.accepted_at, d.inventory_date::text AS inventory_date,
+            COALESCE(s.store_name,'Store #' || d.store_id::text) AS store_name
+            FROM public.nems_hv_declarations d LEFT JOIN public.stores s ON s.store_id=d.store_id
+            WHERE ($1::bigint IS NULL OR d.store_id=$1) AND d.inventory_date=$2
+                AND ($3='BOTH' OR d.shift=$3)
+            ORDER BY d.accepted_at DESC,d.id`,[id,day,shift]);
         if (req.query.format!=='xlsx') {
-            return res.json({store:selected.store_name,date:day,rows,terms:{1:declarationV1}});
+            return res.json({store:selected?.store_name ?? 'All stores',date:day,rows,terms:{1:declarationV1}});
         }
         const workbook = XLSX.utils.book_new();
         const history = XLSX.utils.aoa_to_sheet([
             ['Store','Inventory date','Shift','Signed by','NEMS account','Accepted at (PH time)','Version','Record ID'],
-            ...rows.map(row=>[selected.store_name,day,row.shift,row.full_name,row.actor,
+            ...rows.map(row=>[row.store_name,row.inventory_date,row.shift,row.full_name,row.actor,
                 new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}),row.version,row.id])
         ]);
         history['!cols'] = [32,17,12,28,38,25,10,39].map(wch=>({wch}));
@@ -349,7 +353,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         XLSX.utils.book_append_sheet(workbook,terms,'Declaration wording');
         res.set({
             'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'Content-Disposition':'attachment; filename="NEMS_HVI_Declarations_'+id+'_'+day+'_'+shift+'.xlsx"'
+            'Content-Disposition':'attachment; filename="NEMS_HVI_Declarations_'+(id ?? 'all')+'_'+day+'_'+shift+'.xlsx"'
         });
         res.send(XLSX.write(workbook,{bookType:'xlsx',type:'buffer'}));
     });

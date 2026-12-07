@@ -6250,43 +6250,65 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
         if (!rows.length) return 'No imports or downloads recorded for this store and date.';
     });
     bindDialog('hvDeclarations','Signed HVI declarations',()=>async active=>{
-        const query = parameters();
-        query.set('shift',el('hvShift').value);
-        const data = await api(root+'/declarations?'+query);
-        if (!active()) return;
-        if (!data.rows.length) return 'No signed declarations for the selected store, date and shift.';
-        content.innerHTML = '<p>'+e(data.store)+' · '+e(data.date)+'</p>'+
-            '<button type="button" id="hvDeclarationsDownload">Download Excel</button>'+
-            table(['Signed by','NEMS account','Shift','Accepted at (PH)','Version','Record ID'],data.rows.map(row=>
-                '<tr>'+[row.full_name,row.actor,shiftLabels[row.shift],
-                    new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}),
-                    row.version,row.id].map(cell).join('')+'</tr>'))+
-            Object.entries(data.terms).map(([version,lines])=>
-                '<details><summary>View declaration wording · Version '+e(version)+'</summary>'+
-                lines.map(line=>'<p>'+e(line)+'</p>').join('')+'</details>').join('')+
-            '<p class="muted">These records show when the waiver was accepted. Check count history separately to confirm a save.</p>';
-        const download = el('hvDeclarationsDownload');
-        download.onclick = async()=>{
-            download.disabled = true;
-            try {
-                const response = await fetch(root+'/declarations?'+query+'&format=xlsx',{
-                    headers:{Authorization:'Bearer '+token},cache:'no-store'
-                });
-                if (!response.ok) throw Error('Could not download the signed declarations.');
-                const blob = await response.blob();
-                if (!active() || !dialog.open) return;
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = 'NEMS_HVI_Declarations_'+query.get('date')+'_'+query.get('shift')+'.xlsx';
-                link.click();
-                setTimeout(()=>URL.revokeObjectURL(url),1000);
-            } catch (error) {
-                if (active() && dialog.open) showWarning(error.message,dialog);
-            } finally {
-                download.disabled = false;
-            }
-        };
+        content.innerHTML = '<div class="grid">'+
+            '<div><label for="hvDeclarationDate">Inventory date</label><input type="date" id="hvDeclarationDate"></div>'+
+            '<div><label for="hvDeclarationStore">Store</label><select id="hvDeclarationStore"></select></div>'+
+            '<div><label for="hvDeclarationShift">Shift</label><select id="hvDeclarationShift">'+el('hvShift').innerHTML+'</select></div>'+
+            '</div><button type="button" id="hvDeclarationSearch">Search declarations</button>'+
+            '<div id="hvDeclarationResults"></div>';
+        const dateField = el('hvDeclarationDate');
+        dateField.max = el('hvDate').max;
+        dateField.value = el('hvDate').value;
+        const storeField = el('hvDeclarationStore');
+        storeField.innerHTML = option('all','All stores')+el('hvStore').innerHTML;
+        storeField.value = el('hvStore').value || 'all';
+        const shiftField = el('hvDeclarationShift');
+        shiftField.value = el('hvShift').value;
+        const results = el('hvDeclarationResults');
+        async function search(now) {
+            results.replaceChildren();
+            if (!dateField.value || !dateField.reportValidity()) return 'Choose an inventory date.';
+            const query = new URLSearchParams({store:storeField.value,date:dateField.value,shift:shiftField.value});
+            const data = await api(root+'/declarations?'+query);
+            if (!now()) return;
+            const label = '<p>'+e(data.store)+' · '+e(data.date)+' · '+e(shiftLabels[query.get('shift')] || 'Opening + Closing')+'</p>';
+            results.innerHTML = label;
+            if (!data.rows.length) return 'No signed declarations match these filters.';
+            results.innerHTML +=
+                '<button type="button" id="hvDeclarationsDownload">Download Excel</button>'+
+                table(['Store','Inventory date','Signed by','NEMS account','Shift','Accepted at (PH)','Version','Record ID'],data.rows.map(row=>
+                    '<tr>'+[row.store_name,row.inventory_date,row.full_name,row.actor,shiftLabels[row.shift],
+                        new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}),
+                        row.version,row.id].map(cell).join('')+'</tr>'))+
+                Object.entries(data.terms).map(([version,lines])=>
+                    '<details><summary>View declaration wording · Version '+e(version)+'</summary>'+
+                    lines.map(line=>'<p>'+e(line)+'</p>').join('')+'</details>').join('')+
+                '<p class="muted">These records show when the waiver was accepted. Check count history separately to confirm a save.</p>';
+            const download = el('hvDeclarationsDownload');
+            download.onclick = async()=>{
+                download.disabled = true;
+                try {
+                    const response = await fetch(root+'/declarations?'+query+'&format=xlsx',{
+                        headers:{Authorization:'Bearer '+token},cache:'no-store'
+                    });
+                    if (!response.ok) throw Error('Could not download the signed declarations.');
+                    const blob = await response.blob();
+                    if (!now() || !dialog.open) return;
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = 'NEMS_HVI_Declarations_'+query.get('store')+'_'+query.get('date')+'_'+query.get('shift')+'.xlsx';
+                    link.click();
+                    setTimeout(()=>URL.revokeObjectURL(url),1000);
+                } catch (error) {
+                    if (now() && dialog.open) showWarning(error.message,dialog);
+                } finally {
+                    download.disabled = false;
+                }
+            };
+        }
+        bind('hvDeclarationSearch',search);
+        return search(active);
     });
     bindDialog('hvHistory','Count history',()=>showHistory);
     bindDialog('hvCompliance','Store compliance',()=>showCompliance);
