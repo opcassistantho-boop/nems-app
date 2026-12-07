@@ -318,12 +318,16 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         return declarationsReady;
     }
 
-    route('get','/declarations',async(req,res)=>{
+    function requireDeclarationAccess(req) {
         const {role,email} = req.user;
         const ownOpcAccount = role==='ADMIN' && email?.toLowerCase()==='opcassistant.ho@cardindogrosir.com';
         if (!['HEAD','IC','OPC'].includes(role) && !ownOpcAccount) {
             throw appError(403,'High-Value declarations are restricted to HEAD, IC and OPC.');
         }
+    }
+
+    route('get','/declarations',async(req,res)=>{
+        requireDeclarationAccess(req);
         const id = req.query.store==='all' ? null : validateId(req.query.store);
         const day = inventoryDate(req.query.date);
         const shift = req.query.shift || 'BOTH';
@@ -342,7 +346,7 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
         }
         const workbook = XLSX.utils.book_new();
         const history = XLSX.utils.aoa_to_sheet([
-            ['Store','Inventory date','Shift','Signed by','NEMS account','Accepted at (PH time)','Version','Record ID'],
+            ['Store','Inventory date','Shift','Declarant','NEMS account','Accepted at (PH time)','Version','Record ID'],
             ...rows.map(row=>[row.store_name,row.inventory_date,row.shift,row.full_name,row.actor,
                 new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}),row.version,row.id])
         ]);
@@ -356,6 +360,46 @@ module.exports = function register({app,pool,authenticate,secureRoute,transactio
             'Content-Disposition':'attachment; filename="NEMS_HVI_Declarations_'+(id ?? 'all')+'_'+day+'_'+shift+'.xlsx"'
         });
         res.send(XLSX.write(workbook,{bookType:'xlsx',type:'buffer'}));
+    });
+
+    route('get','/declarations/:id/pdf',async(req,res)=>{
+        requireDeclarationAccess(req);
+        const {id} = req.params;
+        if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+            throw appError(400,'Invalid declaration ID');
+        }
+        await ensureDeclarations();
+        const {rows:[row]} = await pool.query(`SELECT d.*, d.inventory_date::text AS day,
+            COALESCE(s.store_name,'Store #' || d.store_id::text) AS store_name
+            FROM public.nems_hv_declarations d LEFT JOIN public.stores s ON s.store_id=d.store_id
+            WHERE d.id=$1`,[id]);
+        if (!row) throw appError(404,'Declaration not found');
+        if (row.version!==1) throw appError(409,'Wording for this declaration version is unavailable.');
+        const PDFDocument = require('pdfkit');
+        const doc = new PDFDocument({size:'A4',margin:42});
+        const chunks = [];
+        const completed = new Promise((resolve,reject)=>{
+            doc.on('data',chunk=>chunks.push(chunk));
+            doc.once('end',()=>resolve(Buffer.concat(chunks)));
+            doc.once('error',reject);
+        });
+        doc.font('Helvetica-Bold').fontSize(10).fillColor('#234d78').text(declarationV1[0]);
+        doc.moveDown(.4).fontSize(17).text(declarationV1[1]);
+        doc.moveDown(.8).fontSize(13).fillColor('#17293d').text('Declarant: '+row.full_name);
+        doc.font('Helvetica').fontSize(10);
+        doc.text('Store: '+row.store_name+'  |  Inventory date: '+row.day+'  |  Shift: '+row.shift);
+        doc.text('Accepted (PH): '+new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}));
+        doc.moveDown(.8);
+        declarationV1.slice(2).forEach((line,index)=>{
+            doc.text(index>=3 && index<=8 ? (index-2)+'. '+line : line,{lineGap:2}).moveDown(.45);
+        });
+        doc.moveDown(.5).fontSize(8).fillColor('#47576a')
+            .text('NEMS account: '+row.actor+'  |  Version: '+row.version)
+            .text('Record ID: '+row.id);
+        doc.end();
+        res.set({'Content-Type':'application/pdf',
+            'Content-Disposition':'attachment; filename="NEMS_HVI_Declaration_'+id+'.pdf"'});
+        res.send(await completed);
     });
 
     route('post','/declaration',async(req,res)=>{

@@ -6249,6 +6249,50 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
                 new Date(row.recorded_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'})].map(cell).join('')+'</tr>'));
         if (!rows.length) return 'No imports or downloads recorded for this store and date.';
     });
+    function declarationImage(row,terms) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1100;
+        const context = canvas.getContext('2d');
+        const sections = [
+            [terms[0],24,true],[terms[1],32,true],
+            ['Declarant: '+row.full_name,29,true],
+            ['Store: '+row.store_name+' | Inventory date: '+row.inventory_date,22,false],
+            ['Shift: '+shiftLabels[row.shift]+' | Accepted (PH): '+new Date(row.accepted_at)
+                .toLocaleString('en-PH',{timeZone:'Asia/Manila'}),22,false],
+            ...terms.slice(2).map((line,index)=>[(index>=3 && index<=8 ? (index-2)+'. ' : '')+line,22,false]),
+            ['NEMS account: '+row.actor+' | Version: '+row.version,19,false],['Record ID: '+row.id,19,false]
+        ];
+        const lines = sections.map(([text,size,bold])=>{
+            const font = (bold?'bold ':'')+size+'px sans-serif';
+            context.font = font;
+            const wrapped = [''];
+            for (const word of text.split(/\s+/)) {
+                const next = [wrapped.at(-1),word].filter(Boolean).join(' ');
+                if (context.measureText(next).width>980 && wrapped.at(-1)) wrapped.push(word);
+                else wrapped[wrapped.length-1] = next;
+            }
+            return {font,size,wrapped};
+        });
+        canvas.height = 120+lines.reduce((height,line)=>height+line.wrapped.length*(line.size+8)+12,0);
+        context.fillStyle = '#fff';
+        context.fillRect(0,0,canvas.width,canvas.height);
+        context.fillStyle = '#183a5e';
+        context.textBaseline = 'top';
+        let y = 60;
+        for (const {font,size,wrapped} of lines) {
+            context.font = font;
+            for (const line of wrapped) {
+                context.fillText(line,60,y,980);
+                y += size+8;
+            }
+            y += 12;
+        }
+        const preview = document.createElement('img');
+        preview.src = canvas.toDataURL('image/png');
+        preview.alt = 'Signed declaration for '+row.full_name+', '+row.store_name+', '+row.inventory_date;
+        preview.style.cssText = 'display:block;width:min(100%,800px);border:1px solid #c7d2e1;margin:12px auto';
+        return preview;
+    }
     bindDialog('hvDeclarations','Signed HVI declarations',()=>async active=>{
         content.innerHTML = '<div class="grid">'+
             '<div><label for="hvDeclarationDate">Inventory date</label><input type="date" id="hvDeclarationDate"></div>'+
@@ -6276,14 +6320,44 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
             if (!data.rows.length) return 'No signed declarations match these filters.';
             results.innerHTML +=
                 '<button type="button" id="hvDeclarationsDownload">Download Excel</button>'+
-                table(['Store','Inventory date','Signed by','NEMS account','Shift','Accepted at (PH)','Version','Record ID'],data.rows.map(row=>
+                table(['Store','Inventory date','Declarant','NEMS account','Shift','Accepted at (PH)','Version','Record ID','Actions'],data.rows.map((row,index)=>
                     '<tr>'+[row.store_name,row.inventory_date,row.full_name,row.actor,shiftLabels[row.shift],
                         new Date(row.accepted_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'}),
-                        row.version,row.id].map(cell).join('')+'</tr>'))+
-                Object.entries(data.terms).map(([version,lines])=>
-                    '<details><summary>View declaration wording · Version '+e(version)+'</summary>'+
-                    lines.map(line=>'<p>'+e(line)+'</p>').join('')+'</details>').join('')+
+                        row.version,row.id].map(cell).join('')+'<td>'+
+                        '<button type="button" data-declaration-view="'+index+'">View image</button> '+
+                        '<button type="button" class="secondary" data-declaration-pdf="'+index+'">Download PDF</button></td></tr>'))+
+                '<div id="hvDeclarationPreview" aria-live="polite"></div>'+
                 '<p class="muted">These records show when the waiver was accepted. Check count history separately to confirm a save.</p>';
+            results.onclick = async event=>{
+                const button = event.target.closest('[data-declaration-view],[data-declaration-pdf]');
+                if (!button) return;
+                const row = data.rows[Number(button.dataset.declarationView ?? button.dataset.declarationPdf)];
+                const terms = data.terms[row.version];
+                if (button.dataset.declarationView!==undefined) {
+                    const preview = el('hvDeclarationPreview');
+                    if (terms) preview.replaceChildren(declarationImage(row,terms));
+                    else preview.textContent = 'Wording for this declaration version is unavailable.';
+                    preview.scrollIntoView({block:'nearest'});
+                    return;
+                }
+                button.disabled = true;
+                try {
+                    const response = await fetch(root+'/declarations/'+encodeURIComponent(row.id)+'/pdf',{
+                        headers:{Authorization:'Bearer '+token},cache:'no-store'
+                    });
+                    if (!response.ok) throw Error('Could not download this declaration PDF.');
+                    const blob = await response.blob();
+                    if (!now() || !dialog.open) return;
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = 'NEMS_HVI_Declaration_'+row.id+'.pdf';
+                    link.click();
+                    setTimeout(()=>URL.revokeObjectURL(url),1000);
+                } catch (error) {
+                    if (now() && dialog.open) showWarning(error.message,dialog);
+                } finally { button.disabled = false; }
+            };
             const download = el('hvDeclarationsDownload');
             download.onclick = async()=>{
                 download.disabled = true;
