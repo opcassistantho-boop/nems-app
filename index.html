@@ -616,6 +616,20 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
         </div>
 
         <dialog id="monitorDownloadDialog" aria-labelledby="monitorDownloadHeading" style="width:min(740px,92vw);max-height:85vh;padding:20px">
+            <style>
+                #monitorDownloadColumns label {
+                    display: flex;
+                    align-items: flex-start;
+                    gap: 8px;
+                    margin: 0;
+                    cursor: pointer;
+                }
+                #monitorDownloadColumns input[type="checkbox"] {
+                    width: auto;
+                    flex: 0 0 auto;
+                    margin: .2em 0 0;
+                }
+            </style>
             <h2 id="monitorDownloadHeading">Download Monitoring</h2>
             <label for="monitorDownloadScope">Records to include</label>
             <select id="monitorDownloadScope" onchange="el('monitorExportOptions').hidden=this.value!=='custom'">
@@ -2250,7 +2264,9 @@ async function openMonitoringDownload() {
             input.type = 'checkbox';
             input.value = column;
             input.checked = true;
-            label.append(input,' '+column);
+            const caption = document.createElement('span');
+            caption.textContent = column;
+            label.append(input,caption);
             return label;
         }));
     }
