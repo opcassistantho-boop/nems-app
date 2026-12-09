@@ -2239,7 +2239,11 @@ async function openMonitoringDownload() {
     const role = currentUser?.role;
     if (host.dataset.role!==role) {
         host.dataset.role = role;
-        const columns = role==='ADMIN'?[...monitoringDownloadColumns,'ACTION / REMARKS']:monitoringDownloadColumns;
+        const columns = [...monitoringDownloadColumns];
+        if (role==='ADMIN') {
+            columns.splice(columns.indexOf('Retail Price')+1,0,'Landed Cost');
+            columns.push('ACTION / REMARKS');
+        }
         host.replaceChildren(...columns.map(column=>{
             const label = document.createElement('label');
             const input = document.createElement('input');

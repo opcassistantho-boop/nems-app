@@ -125,12 +125,20 @@ async function buildMonitoringExport(req){
                 categoryCondition += ` AND POSITION(LOWER($${exportArgs.length}::text) IN LOWER(CONCAT_WS(' ',m.store_name,m.sku,m.product_name,m.supplier)))>0`;
             }
             const allowedColumns = ["Encoding Source", "My Task Inclusion", "Task Reminder", "Excluded Task IDs", "Monitoring Saved At", "Store", "Supplier", "SKU", "Product", "Barcode", "Retail Price", "Expiration Date", "Quantity (Pieces)", "Category", "Updated By", "Product Status", "Employee Full Name", "Store Remarks", "AS Validation", "Validated By", "Validation Remarks", "Validated At", "Days Remaining", "Days Overdue"];
-            if (req.user.role==='ADMIN') allowedColumns.push('ACTION / REMARKS');
+            if (req.user.role==='ADMIN') {
+                allowedColumns.splice(allowedColumns.indexOf('Retail Price')+1,0,'Landed Cost');
+                allowedColumns.push('ACTION / REMARKS');
+            }
             const requested = req.query.column==null?allowedColumns:[].concat(req.query.column);
             if (!requested.length || requested.some(column=>!allowedColumns.includes(column))) {
                 throw appError(400,'Select valid Monitoring columns.');
             }
             const selectedColumns = allowedColumns.filter(column=>requested.includes(column));
+            const includeCost = selectedColumns.includes('Landed Cost');
+            const costColumn = alias => includeCost ? `, (SELECT p.landed_cost FROM public.products p
+                WHERE p.product_id=${alias}.product_id) AS catalog_landed_cost` : '';
+            const formatCost = value => value == null || value === '' || !Number.isFinite(Number(value))
+                ? null : Number(value);
             const bySupplier = req.query.layout === 'supplier';
             const occupied = new Set(['monitoring','late or locked task entries','permanent archive','history']);
             function supplierTab(supplier) {
@@ -158,7 +166,7 @@ async function buildMonitoringExport(req){
                 await pool.query('CLOSE nems_export');
             }
             categoryCondition += productGroupCondition('m',exportArgs);
-            const monitoringSQL = `SELECT *
+            const monitoringSQL = `SELECT m.*${costColumn('m')}
                 FROM (${scopedMonitoringSQL(req.user)}) m
                 WHERE ${scope.sql}${supplierCondition}${categoryCondition}
                   AND NOT EXISTS (SELECT 1 FROM public.products hidden_product
@@ -177,6 +185,7 @@ async function buildMonitoringExport(req){
                     Product: record.product_name,
                     Barcode: record.store_barcode,
                     'Retail Price': record.srp,
+                    ...(includeCost ? {'Landed Cost':formatCost(record.catalog_landed_cost)} : {}),
                     'Expiration Date':
                         record.expiration_date
                             ?.toISOString?.()
@@ -233,7 +242,7 @@ async function buildMonitoringExport(req){
             }
             archiveConditions += productGroupCondition('ar',archiveArgs);
             const archive = sheet('Permanent Archive');
-            const archiveSQL = `SELECT ar.*,r.employee_name,r.store_remarks,r.validation_status,r.validated_by,r.validated_at,r.validation_remarks
+            const archiveSQL = `SELECT ar.*,r.employee_name,r.store_remarks,r.validation_status,r.validated_by,r.validated_at,r.validation_remarks${costColumn('ar')}
                 FROM public.nems_expired_archive ar LEFT JOIN public.nems_expired_status_reports r ON r.report_id=ar.source_report_id
                 WHERE ${archiveScope.sql}${archiveConditions}
                   AND NOT EXISTS (SELECT 1 FROM public.products hidden_product
@@ -244,6 +253,7 @@ async function buildMonitoringExport(req){
                     ...lateEncoding.archiveColumns(r),
                     Store:r.store_name,Supplier:r.product_snapshot.supplier_name,SKU:r.product_snapshot.sku,Product:r.product_snapshot.product_name,
                     Barcode:r.product_snapshot.master_barcode,'Retail Price':r.product_snapshot.master_srp,
+                    ...(includeCost ? {'Landed Cost':formatCost(r.catalog_landed_cost)} : {}),
                     'Expiration Date':r.monitoring_snapshot.expiration_date,'Quantity (Pieces)':r.monitoring_snapshot.quantity,
                     Category:expiryCategory(r.monitoring_snapshot.expiration_date),'Updated By':r.archived_by,
                     'Product Status':r.archive_reason,'Archive Status':r.restored_at?'RESTORED':'ARCHIVED',
