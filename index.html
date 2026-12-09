@@ -617,17 +617,33 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
 
         <dialog id="monitorDownloadDialog" aria-labelledby="monitorDownloadHeading" style="width:min(740px,92vw);max-height:85vh;padding:20px">
             <style>
-                #monitorDownloadColumns label {
+                #monitorDownloadDialog fieldset {
+                    min-inline-size: 0;
+                }
+                #monitorDownloadDialog label:has(> input[type="checkbox"]) {
                     display: flex;
                     align-items: flex-start;
                     gap: 8px;
                     margin: 0;
+                    padding: 4px 0;
+                    overflow-wrap: anywhere;
                     cursor: pointer;
                 }
-                #monitorDownloadColumns input[type="checkbox"] {
+                #monitorDownloadDialog label[hidden] {
+                    display: none !important;
+                }
+                #monitorDownloadDialog input[type="checkbox"] {
                     width: auto;
                     flex: 0 0 auto;
                     margin: .2em 0 0;
+                }
+                #monitorDownloadDialog #monitorExportStoreChoices {
+                    margin-top: 8px;
+                }
+                #monitorDownloadDialog #monitorExportStores,
+                #monitorDownloadDialog #monitorExportSuppliers {
+                    overflow-y: auto;
+                    padding-inline-end: 8px;
                 }
             </style>
             <h2 id="monitorDownloadHeading">Download Monitoring</h2>
@@ -643,7 +659,7 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
                 <label for="monitorExportSupplierSearch">Search suppliers</label>
                 <input id="monitorExportSupplierSearch" type="search" placeholder="Type a supplier name" oninput="nemsFilterExportSuppliers()">
                 <button type="button" class="secondary small" onclick="setMonitoringExportSuppliers(false)">Clear selection</button>
-                <div id="monitorExportSuppliers" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px;max-height:150px;overflow:auto"></div>
+                <div id="monitorExportSuppliers" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:6px;max-height:150px;overflow:auto"></div>
             </fieldset>
             <div id="monitorExportGroupBox" hidden>
                 <label for="monitorExportGroup">Product category to download</label>
@@ -655,7 +671,7 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
                 <button type="button" class="secondary small" onclick="setMonitoringExportCategories(true)">Select All Categories</button>
                 <button type="button" class="secondary small" onclick="setMonitoringExportCategories(false)">Clear Selection (All Categories)</button>
             </div>
-            <div id="monitorExportCategories" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:7px">
+            <div id="monitorExportCategories" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:7px">
                 <label><input type="checkbox" class="monitor-export-category" value="EXPIRED"> EXPIRED</label>
                 <label><input type="checkbox" class="monitor-export-category" value="RED"> RED (0–30 days)</label>
                 <label><input type="checkbox" class="monitor-export-category" value="BLUE"> BLUE (31–60 days)</label>
@@ -684,7 +700,7 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
                 <legend>Monitoring columns</legend>
                 <button type="button" class="secondary small" onclick="setMonitoringDownloadColumns(true)">Select all</button>
                 <button type="button" class="secondary small" onclick="setMonitoringDownloadColumns(false)">Basic columns</button>
-                <div id="monitorDownloadColumns" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:6px;margin-top:8px"></div>
+                <div id="monitorDownloadColumns" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:6px;margin-top:8px"></div>
             </fieldset>
             <fieldset style="margin:12px 0">
                 <legend>Optional sheets</legend>
@@ -2207,11 +2223,16 @@ function renderMonitoringExportSuppliers() {
     const host = el('monitorExportSuppliers');
     const previouslyChecked = new Set(Array.from(host.querySelectorAll('input:checked')).map(input => input.value));
     const suppliers = nemsExportSuppliers.map(item=>item.supplier_name);
-    host.innerHTML = suppliers.map(name => `<label style="display:flex;align-items:center;gap:7px;font-weight:normal;font-size:13px;margin:0"><input type="checkbox" class="monitor-export-supplier" value="${escapeHtml(name)}" style="width:auto" ${previouslyChecked.has(name) ? 'checked' : ''}>${escapeHtml(name)}</label>`).join('') || '<span class="muted">No suppliers available.</span>';
+    host.innerHTML = suppliers.map(name => `<label><input type="checkbox" class="monitor-export-supplier" value="${escapeHtml(name)}" ${previouslyChecked.has(name) ? 'checked' : ''}>${escapeHtml(name)}</label>`).join('') || '<span class="muted">No suppliers available.</span>';
     nemsFilterExportSuppliers();
 }
  
-function nemsFilterExportSuppliers(){const term=el('monitorExportSupplierSearch').value.trim().toLocaleLowerCase();el('monitorExportSuppliers').querySelectorAll('label').forEach(label=>{label.hidden=!!term&&!label.textContent.toLocaleLowerCase().includes(term);label.style.display=label.hidden?'none':'flex';});}
+function nemsFilterExportSuppliers() {
+    const term = el('monitorExportSupplierSearch').value.trim().toLocaleLowerCase();
+    for (const label of el('monitorExportSuppliers').querySelectorAll('label')) {
+        label.hidden = !label.textContent.toLocaleLowerCase().includes(term);
+    }
+}
 function setMonitoringExportSuppliers(checked) {
     el('monitorExportSuppliers').querySelectorAll('input.monitor-export-supplier').forEach(input => { input.checked = checked; });
 }
