@@ -166,9 +166,25 @@ async function buildMonitoringExport(req){
                 await pool.query('CLOSE nems_export');
             }
             categoryCondition += productGroupCondition('m',exportArgs);
+            // A trailing X30/X100 is a case here only when the same supplier
+            // also has a single-unit SKU with the matching size and description.
+            function excludeCaseVariant(productId,name,supplier) {
+                const packSuffix = '[[:space:]]*[X×][[:space:]]*(30|100)[[:space:]]*$';
+                const sizedPack = '[0-9][[:space:]]*(G|KG|ML|L|GM|GRAMS)' + packSuffix;
+                const canonical = value => `REGEXP_REPLACE(UPPER(TRIM(${value})), '[[:space:]]+', '', 'g')`;
+                return ` AND NOT CASE WHEN UPPER(COALESCE(${name},'')) ~ '${sizedPack}' THEN EXISTS (
+                    SELECT 1 FROM public.products unit
+                    WHERE unit.product_id <> ${productId}
+                      AND unit.store_task_visible IS TRUE
+                      AND LOWER(TRIM(unit.supplier_name))=LOWER(TRIM(${supplier}))
+                      AND ${canonical('unit.product_name')} =
+                          ${canonical(`REGEXP_REPLACE(UPPER(${name}), '${packSuffix}', '')`)}
+                ) ELSE FALSE END`;
+            }
             const monitoringSQL = `SELECT m.*${costColumn('m')}
                 FROM (${scopedMonitoringSQL(req.user)}) m
                 WHERE ${scope.sql}${supplierCondition}${categoryCondition}
+                  ${excludeCaseVariant('m.product_id','m.product_name','m.supplier')}
                   AND NOT EXISTS (SELECT 1 FROM public.products hidden_product
                       WHERE hidden_product.product_id=m.product_id AND hidden_product.store_task_visible IS FALSE)
                 ORDER BY ${bySupplier?'m.supplier COLLATE "C", ':''}store_name, expiration_date, monitoring_id, store_email, product_id, slot`;
@@ -245,6 +261,8 @@ async function buildMonitoringExport(req){
             const archiveSQL = `SELECT ar.*,r.employee_name,r.store_remarks,r.validation_status,r.validated_by,r.validated_at,r.validation_remarks${costColumn('ar')}
                 FROM public.nems_expired_archive ar LEFT JOIN public.nems_expired_status_reports r ON r.report_id=ar.source_report_id
                 WHERE ${archiveScope.sql}${archiveConditions}
+                  ${excludeCaseVariant('ar.product_id', "ar.product_snapshot->>'product_name'",
+                    "ar.product_snapshot->>'supplier_name'")}
                   AND NOT EXISTS (SELECT 1 FROM public.products hidden_product
                       WHERE hidden_product.product_id=ar.product_id AND hidden_product.store_task_visible IS FALSE)
                 ORDER BY ar.archived_at DESC, ar.archive_id DESC`;
