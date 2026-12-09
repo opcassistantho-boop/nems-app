@@ -1276,8 +1276,35 @@ app.get('/api/export/monitoring/stores',authenticate,secureRoute(async(req,res)=
         .map(({store_id,store_name})=>({store_id,store_name})));
 }));
 
+const {groups:nemsProductGroups,effectiveProductGroup} = require('./nems-product-groups');
+const canManageProductGroups = user => user.role==='ADMIN' &&
+    cleanEmail(user.email)==='opcassistant.ho@cardindogrosir.com';
+let productGroupsReady;
+function ensureProductGroups() {
+    productGroupsReady ??= pool.query('ALTER TABLE public.products ADD COLUMN IF NOT EXISTS nems_product_group text')
+        .catch(error=>{productGroupsReady=undefined;throw error;});
+    return productGroupsReady;
+}
+
+app.patch('/api/admin/product-groups/:id',authenticate,secureRoute(async(req,res)=>{
+    if (!canManageProductGroups(req.user)) throw appError(403,'Product group access is restricted.');
+    const id = validId(req.params.id), group = req.body?.group;
+    if (!id || (group!=='AUTO' && !nemsProductGroups.includes(group))) throw appError(400,'Choose a valid product and group.');
+    await ensureProductGroups();
+    const {rows:[product]} = await pool.query(
+        'UPDATE public.products SET nems_product_group=$2 WHERE product_id=$1 RETURNING product_id,nems_product_group',
+        [id,group==='AUTO'?null:group]);
+    if (!product) throw appError(404,'Product not found.');
+    res.set('Cache-Control','no-store').json(product);
+}));
+
 app.get('/api/export/monitoring',authenticate,secureRoute(async(req,res)=>{
     const user={...req.user},query={...req.query};
+    if (query.product_group != null) {
+        if (!canManageProductGroups(user)) throw appError(403,'Product group access is restricted.');
+        if (!nemsProductGroups.includes(query.product_group)) throw appError(400,'Choose a valid product group.');
+        await ensureProductGroups();
+    }
     const stores = await accessibleStores(pool,user);
     const selectedIds = query.store == null ? [] : [].concat(query.store);
     if (selectedIds.length > 500 || selectedIds.some(id=>typeof id!=='string'||!/^\d+$/.test(id))) {
@@ -1512,6 +1539,10 @@ app.get(
                 req.query.search || ''
             ).trim().slice(0, 100);
  
+            const canGroup = canManageProductGroups(req.user);
+            const group = canGroup && nemsProductGroups.includes(req.query.product_group) ? req.query.product_group : '';
+            if (canGroup) await ensureProductGroups();
+            const groupSQL = effectiveProductGroup('p');
             const { rows } = await pool.query(
                 `
                 SELECT
@@ -1526,18 +1557,19 @@ app.get(
                     category,
                     status,
                     shelf_life,
-                    landed_cost
-                FROM public.products
+                    landed_cost${canGroup ? `, nems_product_group, ${groupSQL} AS effective_product_group` : ""}
+                FROM public.products p
                 WHERE
-                    $1 = ''
+                    ($1 = ''
                     OR sku ILIKE '%' || $1 || '%'
                     OR product_name ILIKE '%' || $1 || '%'
                     OR supplier_name ILIKE '%' || $1 || '%'
-                    OR master_barcode ILIKE '%' || $1 || '%'
+                    OR master_barcode ILIKE '%' || $1 || '%')
+                    ${canGroup ? `AND ($2='' OR ${groupSQL}=$2)` : ""}
                 ORDER BY product_id
                 LIMIT 3000
                 `,
-                [search]
+                canGroup ? [search,group] : [search]
             );
  
             res.json(rows);
@@ -3070,7 +3102,7 @@ app.get('/api/scale/expired-stock',authenticate,secureRoute(async(req,res)=>{
 }));
 app.get('/api/scale/export-options',authenticate,secureRoute(async(req,res)=>{
     // Supplier metadata is small. Do not download stock rows to populate checkboxes.
-    res.json((await pool.query("SELECT supplier_name FROM public.suppliers ORDER BY supplier_name")).rows);
+    res.json((await pool.query("SELECT DISTINCT TRIM(supplier_name) AS supplier_name FROM public.suppliers WHERE TRIM(supplier_name) <> '' ORDER BY supplier_name")).rows);
 }));
 function taskTrackerSQL(user,query){
     const scope=storeScope(user,'s'),args=[...scope.args],conditions=[scope.sql];

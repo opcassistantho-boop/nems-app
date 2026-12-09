@@ -621,15 +621,21 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
             <select id="monitorDownloadScope" onchange="el('monitorExportOptions').hidden=this.value!=='custom'">
                 <option value="all">All Monitoring records</option>
                 <option value="filtered">Current search and expiry filter</option>
-                <option value="custom">Choose suppliers and expiry categories</option>
+                <option value="custom">Choose expiry categories</option>
             </select>
-            <div id="monitorExportOptions" hidden>
-            <p class="muted">Choose suppliers and expiration categories for Excel. If none are selected in either group, all accessible records in that group are included.</p>
-            <div class="row" style="margin-bottom:8px">
-                <button type="button" class="secondary small" onclick="setMonitoringExportSuppliers(true)">Select All Suppliers</button>
-                <button type="button" class="secondary small" onclick="setMonitoringExportSuppliers(false)">Clear Selection (All Suppliers)</button>
+            <fieldset style="margin:12px 0">
+                <legend>Suppliers</legend>
+                <p id="monitorExportSupplierStatus" role="status">Leave unchecked to include all suppliers.</p>
+                <label for="monitorExportSupplierSearch">Search suppliers</label>
+                <input id="monitorExportSupplierSearch" type="search" placeholder="Type a supplier name" oninput="nemsFilterExportSuppliers()">
+                <button type="button" class="secondary small" onclick="setMonitoringExportSuppliers(false)">Clear selection</button>
+                <div id="monitorExportSuppliers" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px;max-height:150px;overflow:auto"></div>
+            </fieldset>
+            <div id="monitorExportGroupBox" hidden>
+                <label for="monitorExportGroup">Product category to download</label>
+                <select id="monitorExportGroup"></select>
             </div>
-            <label for="monitorExportSupplierSearch">Search export suppliers</label><input id="monitorExportSupplierSearch" type="search" placeholder="Type a supplier name" oninput="nemsFilterExportSuppliers()"><div id="monitorExportSuppliers" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px;max-height:210px;overflow:auto"></div>
+            <div id="monitorExportOptions" hidden>
             <p><strong>Expiration categories for Excel</strong></p>
             <div class="row" style="margin-bottom:8px">
                 <button type="button" class="secondary small" onclick="setMonitoringExportCategories(true)">Select All Categories</button>
@@ -831,7 +837,7 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
             <input
                 id="productSearch"
                 placeholder="Search SKU, product, supplier or barcode"
-                oninput="renderProducts()"
+                oninput="nemsProductSearchChanged()"
             >
  
             <select
@@ -843,6 +849,10 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
                 <option>INACTIVE</option>
             </select>
  
+            <label id="nemsProductGroupFilterBox" hidden>Product group
+                <select id="nemsProductGroupFilter" onchange="loadAdminProducts()"></select>
+            </label>
+
             <button onclick="loadAdminProducts()">
                 Refresh
             </button>
@@ -1849,7 +1859,7 @@ function openMonitoringCategory(category) {
 // ==========================================
  
 let nemsMonitoringPage=1,nemsMonitoringMore=false,nemsMonitoringGeneration=0,nemsMonitorSearchTimer;
-let nemsExportSuppliers=[];
+let nemsExportSuppliers=[], nemsExportOptionsGeneration=0;
 function nemsMonitoringClear(message){
     monitoring=[];nemsMonitoringMore=false;renderMonitoring();
     el('monitorCount').textContent=message;
@@ -1874,10 +1884,7 @@ async function loadMonitoring(){
         nemsBindPager(pager,()=>nemsMonitoringPage--,()=>nemsMonitoringPage++,loadMonitoring);
         el('monitorCount').textContent=monitoring.length?'Page '+nemsMonitoringPage+' · '+monitoring.length+' records':'No records match this category and search.';
     }catch(error){if(valid()){nemsMonitoringClear('Could not load matching records. Click Refresh to try again.');showMessage(error.message,true);}return;}
-    if(!nemsExportSuppliers.length&&valid()){
-        try{const suppliers=await api('/api/scale/export-options');if(valid()){nemsExportSuppliers=suppliers;renderMonitoringExportSuppliers();}}
-        catch(error){if(valid())console.warn('Export supplier options unavailable');}
-    }
+
 }
 
 // Color only Monitoring Records product fields by remaining shelf life.
@@ -2245,6 +2252,17 @@ async function openMonitoringDownload() {
     }
     const owner = currentUser?.email;
     const dialog = el('monitorDownloadDialog');
+    const generation = ++nemsExportOptionsGeneration;
+    const stillOpen = () => generation===nemsExportOptionsGeneration && currentUser?.email===owner && dialog.open;
+    const supplierStatus = el('monitorExportSupplierStatus');
+    const supplierList = el('monitorExportSuppliers');
+    const groupField = el('monitorExportGroup');
+    el('monitorExportGroupBox').hidden = !nemsCanManageProductGroups();
+    groupField.innerHTML = nemsProductGroupOptions('', 'All product categories');
+    supplierList.replaceChildren();
+    supplierList.dataset.ready = '';
+    el('monitorExportSupplierSearch').value = '';
+    supplierStatus.textContent = 'Loading suppliers…';
     const storeList = el('monitorExportStores');
     const status = el('monitorExportStoreStatus');
     const allStores = el('monitorExportAllStores');
@@ -2255,9 +2273,18 @@ async function openMonitoringDownload() {
     storeList.replaceChildren();
     status.textContent = 'Loading stores…';
     dialog.showModal();
+    void api('/api/scale/export-options').then(suppliers=>{
+        if (!stillOpen()) return;
+        nemsExportSuppliers = suppliers;
+        renderMonitoringExportSuppliers();
+        supplierList.dataset.ready = '1';
+        supplierStatus.textContent = 'Check the suppliers you need. Leave unchecked to include all suppliers.';
+    }).catch(()=>{
+        if (stillOpen()) supplierStatus.textContent = 'Could not load suppliers. Close and reopen this window to retry.';
+    });
     try {
         const stores = await api('/api/export/monitoring/stores');
-        if (currentUser?.email!==owner || !dialog.open) return;
+        if (!stillOpen()) return;
         storeList.replaceChildren(...stores.map(store=>{
             const label = document.createElement('label');
             const input = document.createElement('input');
@@ -2301,10 +2328,15 @@ async function downloadMonitoring(allSupplierCategory = null) {
             el('monitorExportCategories').querySelectorAll('input.monitor-export-category:checked').forEach(input => {
                 params.append('category', input.value);
             });
-            const suppliers = Array.from(el('monitorExportSuppliers').querySelectorAll('input.monitor-export-supplier:checked'));
-            suppliers.forEach(input => params.append('supplier', input.value));
         }
         if (allSupplierCategory===null) {
+            const supplierList = el('monitorExportSuppliers');
+            if (!supplierList.dataset.ready) throw Error('Wait for suppliers to load. If loading failed, close and reopen the download window.');
+            for (const input of supplierList.querySelectorAll('input.monitor-export-supplier:checked')) {
+                params.append('supplier',input.value);
+            }
+            const group = el('monitorExportGroup').value;
+            if (nemsCanManageProductGroups() && group) params.set('product_group',group);
             if (!el('monitorExportAllStores').checked) {
                 const selectedStores = el('monitorExportStores').querySelectorAll('input:checked');
                 if (!selectedStores.length) throw new Error('Select at least one store, or choose All accessible stores.');
@@ -2555,19 +2587,72 @@ el('supplierForm').addEventListener(
 // ADMIN PRODUCT MANAGEMENT
 // ==========================================
  
+const nemsProductGroups = {
+    NON_FOOD:'Non-Food', FRESH_FROZEN:'Fresh and Frozen', FOOD:'Food', UNCLASSIFIED:'Unclassified'
+};
+function nemsCanManageProductGroups() {
+    return currentUser?.role==='ADMIN' &&
+        currentUser.email?.trim().toLowerCase()==='opcassistant.ho@cardindogrosir.com';
+}
+function nemsProductGroupOptions(selected, allLabel) {
+    return (allLabel ? '<option value="">'+escapeHtml(allLabel)+'</option>' : '')+
+        Object.entries(nemsProductGroups).map(([value,label])=>
+            '<option value="'+value+'"'+(value===selected?' selected':'')+'>'+escapeHtml(label)+'</option>').join('');
+}
+let nemsProductLoadGeneration = 0, nemsProductSearchTimer;
+function nemsProductSearchChanged() {
+    renderProducts();
+    if (!nemsCanManageProductGroups()) return;
+    clearTimeout(nemsProductSearchTimer);
+    nemsProductLoadGeneration++;
+    nemsProductSearchTimer = setTimeout(loadAdminProducts,300);
+}
 async function loadAdminProducts() {
+    const generation = ++nemsProductLoadGeneration;
+    const owner = currentUser?.email;
+    const canGroup = nemsCanManageProductGroups();
+    const filter = el('nemsProductGroupFilter');
+    el('nemsProductGroupFilterBox').hidden = !canGroup;
+    if (!filter.options.length) filter.innerHTML = nemsProductGroupOptions('', 'All product groups');
+    const query = new URLSearchParams();
+    if (canGroup) {
+        query.set('search',el('productSearch').value.trim());
+        if (filter.value) query.set('product_group',filter.value);
+    }
+    const active = () => currentUser?.email===owner && generation===nemsProductLoadGeneration;
     try {
-        adminProducts = await api(
-            '/api/admin/products'
-        );
- 
+        const products = await api('/api/admin/products?'+query);
+        if (!active()) return;
+        adminProducts = products;
         renderProducts();
- 
     } catch (error) {
-        showMessage(error.message, true);
+        if (active()) showMessage(error.message,true);
     }
 }
- 
+
+async function nemsSetProductGroup(select, productId) {
+    const owner = currentUser?.email;
+    const product = adminProducts.find(row=>Number(row.product_id)===productId);
+    if (!product || !nemsCanManageProductGroups()) return;
+    select.disabled = true;
+    try {
+        const saved = await api('/api/admin/product-groups/'+productId,{
+            method:'PATCH',body:JSON.stringify({group:select.value})
+        });
+        if (currentUser?.email!==owner) return;
+        product.nems_product_group = saved.nems_product_group;
+        showMessage('Product group saved.');
+        await loadAdminProducts();
+    } catch (error) {
+        if (currentUser?.email===owner) {
+            select.value = product.nems_product_group || 'AUTO';
+            showMessage(error.message,true);
+        }
+    } finally {
+        select.disabled = false;
+    }
+}
+
 function renderProducts() {
     const search = el('productSearch')
         .value
@@ -2632,6 +2717,10 @@ function renderProducts() {
                     >
                         Edit
                     </button>
+                    ${nemsCanManageProductGroups() ? '<label>Product group<select aria-label="Group for '+escapeHtml(p.product_name)+'" onchange="nemsSetProductGroup(this,'+Number(p.product_id)+')">'+
+                        '<option value="AUTO"'+(p.nems_product_group?'':' selected')+'>Automatic ('+
+                        escapeHtml(nemsProductGroups[p.effective_product_group] || 'Unclassified')+')</option>'+
+                        nemsProductGroupOptions(p.nems_product_group)+'</select></label>' : ''}
                 </td>
             </tr>
         `).join('')

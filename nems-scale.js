@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto=require('crypto');
 const lateEncoding=require('./nems-late-encoding');
+const {effectiveProductGroup} = require('./nems-product-groups');
 const {Worker,isMainThread,parentPort,workerData}=require('worker_threads');
 if(!isMainThread && workerData?.nemsExport){
     void (async()=>{
@@ -106,9 +107,15 @@ async function buildMonitoringExport(req){
             }
             const suppliers = [...new Set(rawSuppliers.map(name => name.trim()))];
             const supplierCondition = suppliers.length ?
-                ` AND m.supplier = ANY($${scope.args.length + 1}::text[])` : '';
+                ` AND TRIM(m.supplier) = ANY($${scope.args.length + 1}::text[])` : '';
             const queryArgs = suppliers.length ? [...scope.args, suppliers] : scope.args;
             const exportArgs=[...queryArgs];let categoryCondition='';
+            function productGroupCondition(alias,args) {
+                if (!req.query.product_group) return '';
+                args.push(req.query.product_group);
+                return ` AND COALESCE((SELECT ${effectiveProductGroup('p')} FROM public.products p
+                    WHERE p.product_id=${alias}.product_id),'UNCLASSIFIED')=$${args.length}`;
+            }
             if(categories.length){const bounds=expiryBounds();exportArgs.push(...bounds,categories);const n=exportArgs.length;
                 categoryCondition=` AND (${expiryCaseSQL('m.expiration_date','$'+(n-2)+'::date','$'+(n-1)+'::date')})=ANY($${n}::text[])`;}
 
@@ -150,6 +157,7 @@ async function buildMonitoringExport(req){
                 }
                 await pool.query('CLOSE nems_export');
             }
+            categoryCondition += productGroupCondition('m',exportArgs);
             const monitoringSQL = `SELECT *
                 FROM (${scopedMonitoringSQL(req.user)}) m
                 WHERE ${scope.sql}${supplierCondition}${categoryCondition}
@@ -216,13 +224,14 @@ async function buildMonitoringExport(req){
 
             const archiveScope=storeScope(req.user,'ar');
             const archiveArgs=[...archiveScope.args];let archiveConditions='';
-            if(suppliers.length){archiveArgs.push(suppliers);archiveConditions+=` AND ar.product_snapshot->>'supplier_name'=ANY($${archiveArgs.length}::text[])`;}
+            if(suppliers.length){archiveArgs.push(suppliers);archiveConditions+=` AND TRIM(ar.product_snapshot->>'supplier_name')=ANY($${archiveArgs.length}::text[])`;}
             if(categories.length){archiveArgs.push(...expiryBounds(),categories);const n=archiveArgs.length;archiveConditions+=` AND (${expiryCaseSQL("(ar.monitoring_snapshot->>'expiration_date')::date",'$'+(n-2)+'::date','$'+(n-1)+'::date')})=ANY($${n}::text[])`;}
             if (search) {
                 archiveArgs.push(search);
                 archiveConditions += ` AND POSITION(LOWER($${archiveArgs.length}::text) IN LOWER(CONCAT_WS(' ',ar.store_name,
                     ar.product_snapshot->>'sku',ar.product_snapshot->>'product_name',ar.product_snapshot->>'supplier_name')))>0`;
             }
+            archiveConditions += productGroupCondition('ar',archiveArgs);
             const archive = sheet('Permanent Archive');
             const archiveSQL = `SELECT ar.*,r.employee_name,r.store_remarks,r.validation_status,r.validated_by,r.validated_at,r.validation_remarks
                 FROM public.nems_expired_archive ar LEFT JOIN public.nems_expired_status_reports r ON r.report_id=ar.source_report_id
@@ -231,7 +240,7 @@ async function buildMonitoringExport(req){
                       WHERE hidden_product.product_id=ar.product_id AND hidden_product.store_task_visible IS FALSE)
                 ORDER BY ar.archived_at DESC, ar.archive_id DESC`;
             for await (const archiveRows of readBatches(archiveSQL,archiveArgs)) {
-                for (const r of archiveRows.filter(r=>(!suppliers.length||suppliers.includes(r.product_snapshot.supplier_name))&&(!categories.length||categories.includes(expiryCategory(r.monitoring_snapshot.expiration_date))))) archive.write({
+                for (const r of archiveRows.filter(r=>(!suppliers.length||suppliers.includes(String(r.product_snapshot.supplier_name ?? '').trim()))&&(!categories.length||categories.includes(expiryCategory(r.monitoring_snapshot.expiration_date))))) archive.write({
                     ...lateEncoding.archiveColumns(r),
                     Store:r.store_name,Supplier:r.product_snapshot.supplier_name,SKU:r.product_snapshot.sku,Product:r.product_snapshot.product_name,
                     Barcode:r.product_snapshot.master_barcode,'Retail Price':r.product_snapshot.master_srp,
