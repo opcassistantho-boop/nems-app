@@ -463,6 +463,14 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
         <p id="overstockStatus" role="status"></p>
         <p id="overstockCounts"></p>
         <button type="button" id="overstockDownload" disabled>Download Excel</button>
+        <details open style="margin:14px 0">
+            <summary>Match Max Stock stores to Barter stores</summary>
+            <p class="muted">Start from your Max Stock store list. Choose its Barter store, leave it unmapped, or mark it Not open yet to omit it from the report.</p>
+            <div class="tablewrap" style="max-height:360px;overflow:auto"><table>
+                <thead><tr><th>Max Stock store</th><th>Barter store or status</th></tr></thead>
+                <tbody id="overstockMaxMappings"></tbody>
+            </table></div>
+        </details>
         <details style="margin:14px 0">
             <summary>Match Barter stores to Max Stock stores</summary>
             <div class="tablewrap"><table>

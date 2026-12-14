@@ -132,10 +132,12 @@ function* readBarterHtml(source) {
     }
 }
 
+const NOT_OPEN = 'NOT_OPEN';
+
 function indexBarter(stores,links) {
     const mapped = new Map();
     for (const [source,target] of Object.entries(links)) {
-        if (!target) continue;
+        if (!target || target===NOT_OPEN) continue;
         if (mapped.has(target)) throw Error('Choose a different Max Stock store for each Barter store.');
         const store = stores.get(source);
         if (store) mapped.set(target,store.items);
@@ -158,7 +160,9 @@ function outputCell(address,value) {
         : `<c r="${address}" t="inlineStr"><is><t>${escapeXml(value)}</t></is></c>`;
 }
 
-async function exportWorkbook(maximum,stockByStore) {
+async function exportWorkbook(maximum,stockByStore,unopened=new Set()) {
+    const output = maximum.zip.clone();
+    output.files = {...maximum.zip.files};
     for (const sheet of maximum.sheets) {
         const cols = {...sheet.columns};
         let right = sheet.right;
@@ -172,6 +176,7 @@ async function exportWorkbook(maximum,stockByStore) {
             const rowIndex = Number(attr(row.split('>')[0],'r'));
             lastRow = Math.max(lastRow,rowIndex);
             const entry = sheet.rows.get(rowIndex);
+            if (entry && unopened.has(entry.storeKey)) return '';
             const header = rowIndex===sheet.header;
             if (!entry&&!header) return row;
             const metrics = entry ? compare(entry,stockByStore) : null;
@@ -191,20 +196,24 @@ async function exportWorkbook(maximum,stockByStore) {
         const finalCol = columnName(right);
         xml = xml.replace(/(<dimension\b[^>]*ref=")[^"]+/, '$1A1:'+finalCol+lastRow)
             .replace(/(<autoFilter\b[^>]*ref=")([A-Z]+\d+):[A-Z]+(\d+)"/g,(_,prefix,first,last)=>prefix+first+':'+finalCol+last+'"');
-        maximum.zip.file(sheet.path,xml);
+        output.file(sheet.path,xml);
     }
-    return maximum.zip.generateAsync({type:browserWorker?'arraybuffer':'nodebuffer',compression:'DEFLATE',compressionOptions:{level:3}});
+    return output.generateAsync({type:browserWorker?'arraybuffer':'nodebuffer',compression:'DEFLATE',compressionOptions:{level:3}});
 }
 
 if (!browserWorker) {
     module.exports = {readMaximum,readBarterRows,readBarterHtml,indexBarter,compare,exportWorkbook};
 } else {
     let maximum, valuation = new Map(), links = Object.create(null);
+    const unopened = new Set();
     let stockByStore = new Map(), generation = Promise.resolve();
 
     function refresh() {
         stockByStore = indexBarter(valuation,links);
+        const byMax = new Map(Object.entries(links).filter(([,target])=>target && target!==NOT_OPEN).map(([source,target])=>[target,source]));
         return {
+            maxMappings:[...maximum?.stores ?? []].sort((a,b)=>a[1].localeCompare(b[1]))
+                .map(([id,name])=>({id,name,target:unopened.has(id)?NOT_OPEN:byMax.get(id) || ''})),
             sites:[...maximum?.stores ?? []].sort((a,b)=>a[1].localeCompare(b[1])),
             barter:[...valuation].map(([id,store])=>({id,name:store.name,target:links[id] || '',items:store.items.size})),
             maxRows:maximum?.sheets.reduce((total,sheet)=>total+sheet.rows.size,0) ?? 0,
@@ -213,14 +222,18 @@ if (!browserWorker) {
     }
     function autoMatch() {
         for (const id of valuation.keys()) {
-            if (!(id in links) && maximum?.stores.has(id) && !Object.values(links).includes(id)) links[id]=id;
+            if (!(id in links) && !unopened.has(id) && maximum?.stores.has(id) && !Object.values(links).includes(id)) links[id]=id;
         }
     }
     async function action(type,data) {
         if (type==='maximum') {
             maximum = await readMaximum(data.buffer);
             for (const [source,target] of Object.entries(links)) {
-                if (target && !maximum.stores.has(target)) delete links[source];
+                if (target && target!==NOT_OPEN && !maximum.stores.has(target)) delete links[source];
+            }
+            for (const id of unopened) if (!maximum.stores.has(id)) unopened.delete(id);
+            for (const [source,target] of Object.entries(links)) {
+                if (target===NOT_OPEN && maximum.stores.has(source)) unopened.add(source);
             }
             autoMatch();
             return refresh();
@@ -241,9 +254,34 @@ if (!browserWorker) {
             autoMatch();
             return {...refresh(),added:incoming.size,replaced};
         }
-        if (type==='link') {
-            if (!valuation.has(data.source) || (data.target && !maximum?.stores.has(data.target))) throw Error('Invalid store mapping.');
-            const next = {...links,[data.source]:data.target};
+        if (type==='link' || type==='maxLink') {
+            const {source,target} = data;
+            const next = {...links};
+            if (type==='link') {
+                if (!valuation.has(source) || (target && target!==NOT_OPEN && !maximum?.stores.has(target))) {
+                    throw Error('Invalid store mapping.');
+                }
+                if (unopened.has(target)) throw Error('Reopen this store in the Max Stock mapping first.');
+                // When a previously linked Barter store is marked unopened, exclude the linked Max Stock rows too.
+                if (target===NOT_OPEN && next[source] && next[source]!==NOT_OPEN) unopened.add(next[source]);
+                next[source] = target;
+            } else {
+                if (!maximum?.stores.has(source) || (target && target!==NOT_OPEN && !valuation.has(target))) {
+                    throw Error('Invalid store mapping.');
+                }
+                if (target && target!==NOT_OPEN && next[target] && next[target]!==source) {
+                    throw Error('This Barter store is already mapped or marked Not open yet. Update it in the Barter mapping first.');
+                }
+                for (const [barter,max] of Object.entries(next)) {
+                    if (max===source) next[barter]='';
+                }
+                if (target===NOT_OPEN) unopened.add(source);
+                else {
+                    unopened.delete(source);
+                    if (next[source]===NOT_OPEN) next[source]='';
+                    if (target) next[target]=source;
+                }
+            }
             indexBarter(valuation,next);
             links = Object.assign(Object.create(null),next);
             return refresh();
@@ -254,6 +292,7 @@ if (!browserWorker) {
             const term = data.search.trim().toUpperCase();
             for (const [sheetIndex,sheet] of (maximum?.sheets ?? []).entries()) {
                 for (const [rowIndex,row] of sheet.rows) {
+                    if (unopened.has(row.storeKey)) continue;
                     if (data.store && row.storeKey!==data.store) continue;
                     if (term && !`${row.stock} ${row.name} ${row.store}`.toUpperCase().includes(term)) continue;
                     if (total>=data.offset && records.length<limit) records.push({...row,...compare(row,stockByStore),sheetIndex,rowIndex});
@@ -272,7 +311,7 @@ if (!browserWorker) {
         }
         if (type==='download') {
             if (!maximum) throw Error('Import the Max Stock workbook first.');
-            return exportWorkbook(maximum,stockByStore);
+            return exportWorkbook(maximum,stockByStore,unopened);
         }
         throw Error('Unknown stock comparison action.');
     }

@@ -8,6 +8,7 @@
     const store = byId('overstockStore'), search = byId('overstockSearch');
     const download = byId('overstockDownload');
     const rows = byId('overstockRows'), maps = byId('overstockMappings');
+    const maxMaps = byId('overstockMaxMappings');
     let worker, serial=0, offset=0, maxName='', pageRequest=0, searchTimer;
     const awaiting = new Map();
     const authorized = ()=>nemsCanUseOverstock();
@@ -22,6 +23,7 @@
         maxName='';
         rows.replaceChildren();
         maps.replaceChildren();
+        maxMaps.replaceChildren();
         store.replaceChildren(new Option('All locations',''));
         status.textContent='';
         byId('overstockCounts').textContent='';
@@ -63,24 +65,29 @@
         store.value=data.sites.some(([id])=>id===selected)?selected:'';
         byId('overstockCounts').textContent=`${data.maxRows.toLocaleString()} Max Stock rows · ${data.barter.length} Barter stores imported · ${data.mapped} mapped`;
         download.disabled=!data.maxRows;
-        maps.replaceChildren(...data.barter.map(site=>{
-            const line=document.createElement('tr'),field=document.createElement('select'),fieldCell=td('');
-            field.setAttribute('aria-label','Max Stock store for '+site.name);
-            field.replaceChildren(new Option('Unmapped',''),...choices.map(option=>option.cloneNode(true)));
+        function mappingRow(site,options,direction) {
+            const line=document.createElement('tr'), field=document.createElement('select'), fieldCell=td('');
+            field.setAttribute('aria-label',(direction==='maxLink'?'Barter':'Max Stock')+' store for '+site.name);
+            field.replaceChildren(new Option('Unmapped',''),new Option('Not open yet','NOT_OPEN'),
+                ...options.map(option=>option.cloneNode(true)));
             field.value=site.target;
-            field.disabled=!choices.length;
             field.onchange=async()=>{
                 field.disabled=true;
-                try{
-                    renderState(await call('link',{source:site.id,target:field.value}));
+                try {
+                    renderState(await call(direction,{source:site.id,target:field.value}));
                     await renderPage();
                 }catch(error){field.value=site.target;status.textContent=error.message;}
                 finally{field.disabled=false;}
             };
             fieldCell.append(field);
-            line.append(td(site.name),td(site.items),fieldCell);
+            line.append(td(site.name));
+            if (direction==='link') line.append(td(site.items));
+            line.append(fieldCell);
             return line;
-        }));
+        }
+        const barterChoices = data.barter.map(site=>new Option(site.name,site.id));
+        maxMaps.replaceChildren(...data.maxMappings.map(site=>mappingRow(site,barterChoices,'maxLink')));
+        maps.replaceChildren(...data.barter.map(site=>mappingRow(site,choices,'link')));
     }
     async function renderPage() {
         const current=++pageRequest;
