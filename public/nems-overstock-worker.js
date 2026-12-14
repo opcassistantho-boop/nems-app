@@ -150,7 +150,7 @@ function compare(row,stockByStore) {
     const candidates = choices.length>1 ? choices.filter(item=>row.barcode && item.barcode===row.barcode) : choices;
     const onhand = candidates.length===1 ? candidates[0].onhand : null;
     if (onhand===null || row.max===null) return {onhand,over:null,remark:''};
-    return {onhand,over:Math.max(0,onhand-row.max),
+    return {onhand,over:onhand-row.max,
         remark:onhand===row.max?'Matched':onhand<row.max?'Short':'Over'};
 }
 
