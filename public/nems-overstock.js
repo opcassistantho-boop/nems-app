@@ -36,7 +36,7 @@
     function call(type,data={},transfer=[]) {
         if (!authorized()) return Promise.reject(Error('Overstock is restricted to OPC.'));
         if (!worker) {
-            worker = new Worker('/nems-overstock-worker.js');
+            worker = new Worker('/nems-overstock-worker.js?v=stock-difference-2');
             worker.onmessage = ({data:{id,result,error}})=>{
                 const request=awaiting.get(id);
                 awaiting.delete(id);
@@ -56,6 +56,7 @@
             worker.postMessage({id,type,data},transfer);
         });
     }
+    const signedQuantity = value => value == null ? '' : value > 0 ? '+'+value : String(value);
     const td = text=>{const cell=document.createElement('td');cell.textContent=text ?? '';return cell;};
     function renderState(data) {
         const selected=store.value;
@@ -112,14 +113,14 @@
             input.style.width='8rem';
             input.setAttribute('aria-label','Max Stock for '+row.store+' SKU '+row.stock);
             limit.append(input);
-            const onhand=td(row.onhand), over=td(row.over), remark=td(row.remark);
+            const onhand=td(row.onhand), over=td(signedQuantity(row.over)), remark=td(row.remark);
             input.onchange=async()=>{
                 input.disabled=true;
                 try {
                     const saved=await call('edit',{sheetIndex:row.sheetIndex,rowIndex:row.rowIndex,value:input.value});
                     row.max=Number(input.value);
                     onhand.textContent=saved.onhand ?? '';
-                    over.textContent=saved.over ?? '';
+                    over.textContent=signedQuantity(saved.over);
                     remark.textContent=saved.remark;
                 } catch(error) {
                     input.value=row.max ?? '';

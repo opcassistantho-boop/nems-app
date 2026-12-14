@@ -154,15 +154,42 @@ function compare(row,stockByStore) {
         remark:onhand===row.max?'Matched':onhand<row.max?'Short':'Over'};
 }
 
-function outputCell(address,value) {
+function outputCell(address,value,formula,style) {
     if (value==null || value==='') return '';
-    return typeof value==='number' ? `<c r="${address}"><v>${value}</v></c>`
+    return typeof value==='number' ? `<c r="${address}"${style!=null ? ` s="${style}"` : ''}>${formula ? `<f>${formula}</f>` : ''}<v>${value}</v></c>`
         : `<c r="${address}" t="inlineStr"><is><t>${escapeXml(value)}</t></is></c>`;
+}
+
+async function addSignedDifferenceStyle(workbook) {
+    const file = workbook.file('xl/styles.xml');
+    if (!file) return null;
+    let xml = await file.async('string');
+    const formats = '<numFmt numFmtId="';
+    const used = [...xml.matchAll(/numFmtId="(\d+)"/g)].map(match=>Number(match[1]));
+    const formatId = Math.max(163,...used)+1;
+    const format = formats+formatId+'" formatCode="+#,##0.########;-#,##0.########;0"/>';
+    if (/<numFmts\b[^>]*\/>/.test(xml)) {
+        xml = xml.replace(/<numFmts\b[^>]*\/>/,'<numFmts count="1">'+format+'</numFmts>');
+    } else if (xml.includes('</numFmts>')) {
+        xml = xml.replace(/(<numFmts\b[^>]*count=")(\d+)"/,(_,prefix,count)=>prefix+(Number(count)+1)+'"')
+            .replace('</numFmts>',format+'</numFmts>');
+    } else {
+        xml = xml.replace(/(<styleSheet\b[^>]*>)/,'$1<numFmts count="1">'+format+'</numFmts>');
+    }
+    const cellStyles = xml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/);
+    if (!cellStyles) return null;
+    const styleIndex = [...cellStyles[1].matchAll(/<xf\b/g)].length;
+    const style = '<xf numFmtId="'+formatId+'" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>';
+    xml = xml.replace(/(<cellXfs\b[^>]*count=")\d+"/,(_,prefix)=>prefix+(styleIndex+1)+'"')
+        .replace('</cellXfs>',style+'</cellXfs>');
+    workbook.file('xl/styles.xml',xml);
+    return styleIndex;
 }
 
 async function exportWorkbook(maximum,stockByStore,unopened=new Set()) {
     const output = maximum.zip.clone();
     output.files = {...maximum.zip.files};
+    const signedStyle = await addSignedDifferenceStyle(output);
     for (const sheet of maximum.sheets) {
         const cols = {...sheet.columns};
         let right = sheet.right;
@@ -190,7 +217,11 @@ async function exportWorkbook(maximum,stockByStore,unopened=new Set()) {
                 cells.push([columnNumber(col),cell]);
             }
             if(entry?.edited) cells.push([columnNumber(maxColumn),outputCell(maxColumn+rowIndex,entry.max)]);
-            comparisonColumns.forEach((col,i)=>cells.push([columnNumber(col),outputCell(col+rowIndex,additions[i])]));
+            comparisonColumns.forEach((col,i)=>{
+                const formula = !header && col===cols.over ? cols.onhand+rowIndex+'-'+maxColumn+rowIndex : '';
+                const value = formula && metrics.onhand!=null && entry.max!=null ? metrics.onhand-entry.max : additions[i];
+                cells.push([columnNumber(col),outputCell(col+rowIndex,value,formula,formula?signedStyle:null)]);
+            });
             return opening+cells.sort((a,b)=>a[0]-b[0]).map(cell=>cell[1]).join('')+'</row>';
         });
         const finalCol = columnName(right);
