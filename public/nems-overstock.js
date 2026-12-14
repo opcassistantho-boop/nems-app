@@ -7,7 +7,7 @@
     const maxFile = byId('overstockMaximum'), valuationFiles = byId('overstockValuation');
     const store = byId('overstockStore'), search = byId('overstockSearch');
     const download = byId('overstockDownload');
-    const rows = byId('overstockRows'), maps = byId('overstockMappings');
+    const rows = byId('overstockRows');
     const maxMaps = byId('overstockMaxMappings');
     let worker, serial=0, offset=0, maxName='', pageRequest=0, searchTimer;
     const awaiting = new Map();
@@ -22,7 +22,6 @@
         offset=0;
         maxName='';
         rows.replaceChildren();
-        maps.replaceChildren();
         maxMaps.replaceChildren();
         store.replaceChildren(new Option('All locations',''));
         status.textContent='';
@@ -65,32 +64,41 @@
         store.value=data.sites.some(([id])=>id===selected)?selected:'';
         byId('overstockCounts').textContent=`${data.maxRows.toLocaleString()} Max Stock rows · ${data.barter.length} Barter stores imported · ${data.mapped} mapped`;
         download.disabled=!data.maxRows;
-        function mappingRow(site,options,direction) {
+        const mappingOrder = site => !site.target ? 0 : site.target==='NOT_OPEN' ? 2 : 1;
+        const sorted = [...data.maxMappings].sort((a,b)=>
+            mappingOrder(a)-mappingOrder(b) || a.name.localeCompare(b.name));
+        const branchName = name => name.split(',')[0].trim().toLocaleLowerCase();
+        maxMaps.replaceChildren(...sorted.map(site=>{
             const line=document.createElement('tr'), field=document.createElement('select'), fieldCell=td('');
-            field.setAttribute('aria-label',(direction==='maxLink'?'Barter':'Max Stock')+' store for '+site.name);
-            field.replaceChildren(new Option('Unmapped',''),new Option('Not open yet','NOT_OPEN'),
-                ...options.map(option=>option.cloneNode(true)));
+            field.setAttribute('aria-label','Barter store for '+site.name);
+            const candidates = site.target ? [] : data.barter.filter(barter=>
+                !barter.target && branchName(barter.name)===branchName(site.name));
+            const suggested = candidates.length===1 ? candidates[0] : null;
+            const options = [new Option('Unmapped',''),new Option('Not open yet','NOT_OPEN')];
+            if (suggested) options.push(new Option('Possible match: '+suggested.name,suggested.id));
+            for (const barter of data.barter) {
+                if (barter.id!==suggested?.id) options.push(new Option(barter.name,barter.id));
+            }
+            field.replaceChildren(...options);
             field.value=site.target;
             field.onchange=async()=>{
                 field.disabled=true;
                 try {
-                    renderState(await call(direction,{source:site.id,target:field.value}));
+                    renderState(await call('maxLink',{source:site.id,target:field.value}));
                     await renderPage();
                 }catch(error){field.value=site.target;status.textContent=error.message;}
                 finally{field.disabled=false;}
             };
             fieldCell.append(field);
-            line.append(td(site.name));
-            if (direction==='link') line.append(td(site.items));
-            line.append(fieldCell);
+            if (suggested) {
+                const hint=document.createElement('small');
+                hint.className='muted';
+                hint.textContent='Possible match: '+suggested.name+'. Verify before selecting.';
+                fieldCell.append(hint);
+            }
+            line.append(td(site.name),fieldCell);
             return line;
-        }
-        const mappingOrder = site => !site.target ? 0 : site.target==='NOT_OPEN' ? 2 : 1;
-        const sortMappings = sites => [...sites].sort((a,b)=>
-            mappingOrder(a)-mappingOrder(b) || a.name.localeCompare(b.name));
-        const barterChoices = data.barter.map(site=>new Option(site.name,site.id));
-        maxMaps.replaceChildren(...sortMappings(data.maxMappings).map(site=>mappingRow(site,barterChoices,'maxLink')));
-        maps.replaceChildren(...sortMappings(data.barter).map(site=>mappingRow(site,choices,'link')));
+        }));
     }
     async function renderPage() {
         const current=++pageRequest;
@@ -152,7 +160,7 @@
                     const result=await call('valuation',{buffer},[buffer]);
                     renderState(result);
                     messages.push(`${file.name}: ${result.added} stores imported (${result.replaced} replaced).`);
-                    if(result.barter.some(site=>!site.target)) maps.closest('details').open=true;
+                    if(result.maxMappings.some(site=>!site.target)) maxMaps.closest('details').open=true;
                 }catch(error){messages.push(file.name+': '+error.message);}
             }
             await renderPage();

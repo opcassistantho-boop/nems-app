@@ -232,9 +232,6 @@ if (!browserWorker) {
                 if (target && target!==NOT_OPEN && !maximum.stores.has(target)) delete links[source];
             }
             for (const id of unopened) if (!maximum.stores.has(id)) unopened.delete(id);
-            for (const [source,target] of Object.entries(links)) {
-                if (target===NOT_OPEN && maximum.stores.has(source)) unopened.add(source);
-            }
             autoMatch();
             return refresh();
         }
@@ -254,35 +251,23 @@ if (!browserWorker) {
             autoMatch();
             return {...refresh(),added:incoming.size,replaced};
         }
-        if (type==='link' || type==='maxLink') {
+        if (type==='maxLink') {
             const {source,target} = data;
-            const next = {...links};
-            if (type==='link') {
-                if (!valuation.has(source) || (target && target!==NOT_OPEN && !maximum?.stores.has(target))) {
-                    throw Error('Invalid store mapping.');
-                }
-                if (unopened.has(target)) throw Error('Reopen this store in the Max Stock mapping first.');
-                // When a previously linked Barter store is marked unopened, exclude the linked Max Stock rows too.
-                if (target===NOT_OPEN && next[source] && next[source]!==NOT_OPEN) unopened.add(next[source]);
-                next[source] = target;
-            } else {
-                if (!maximum?.stores.has(source) || (target && target!==NOT_OPEN && !valuation.has(target))) {
-                    throw Error('Invalid store mapping.');
-                }
-                if (target && target!==NOT_OPEN && next[target] && next[target]!==source) {
-                    throw Error('This Barter store is already mapped or marked Not open yet. Update it in the Barter mapping first.');
-                }
-                for (const [barter,max] of Object.entries(next)) {
-                    if (max===source) next[barter]='';
-                }
-                if (target===NOT_OPEN) unopened.add(source);
-                else {
-                    unopened.delete(source);
-                    if (next[source]===NOT_OPEN) next[source]='';
-                    if (target) next[target]=source;
-                }
+            if (!maximum?.stores.has(source) || (target && target!==NOT_OPEN && !valuation.has(target))) {
+                throw Error('Invalid store mapping.');
             }
-            indexBarter(valuation,next);
+            if (target && target!==NOT_OPEN && links[target] && links[target]!==source) {
+                throw Error('This Barter store is already assigned to another Max Stock store. Clear that mapping first.');
+            }
+            const next = {...links};
+            for (const [barter,max] of Object.entries(next)) {
+                if (max===source) next[barter]='';
+            }
+            if (target===NOT_OPEN) unopened.add(source);
+            else {
+                unopened.delete(source);
+                if (target) next[target]=source;
+            }
             links = Object.assign(Object.create(null),next);
             return refresh();
         }
