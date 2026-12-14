@@ -85,9 +85,12 @@
             line.append(fieldCell);
             return line;
         }
+        const mappingOrder = site => !site.target ? 0 : site.target==='NOT_OPEN' ? 2 : 1;
+        const sortMappings = sites => [...sites].sort((a,b)=>
+            mappingOrder(a)-mappingOrder(b) || a.name.localeCompare(b.name));
         const barterChoices = data.barter.map(site=>new Option(site.name,site.id));
-        maxMaps.replaceChildren(...data.maxMappings.map(site=>mappingRow(site,barterChoices,'maxLink')));
-        maps.replaceChildren(...data.barter.map(site=>mappingRow(site,choices,'link')));
+        maxMaps.replaceChildren(...sortMappings(data.maxMappings).map(site=>mappingRow(site,barterChoices,'maxLink')));
+        maps.replaceChildren(...sortMappings(data.barter).map(site=>mappingRow(site,choices,'link')));
     }
     async function renderPage() {
         const current=++pageRequest;
