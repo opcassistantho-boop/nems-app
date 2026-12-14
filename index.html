@@ -446,7 +446,48 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
         onclick="showPage('history')"
         id="historyNavButton"
     >Activity History</button>
+    <button class="hidden" id="overstockNav" data-page="overstock"
+        onclick="showPage('overstock')">Overstock</button>
 </nav>
+
+<section class="page hidden" id="page-overstock">
+    <div class="panel">
+        <h2>Overstock</h2>
+        <div class="grid2">
+            <div><label for="overstockMaximum">Import Max Stock workbook (.xlsx)</label>
+                <input type="file" id="overstockMaximum" accept=".xlsx"></div>
+            <div><label for="overstockValuation">Add Barter Stock Valuation files (.xls or .xlsx)</label>
+                <input type="file" id="overstockValuation" accept=".xls,.xlsx" multiple></div>
+        </div>
+        <p class="muted">Add as many Barter files as needed. Reimporting a store replaces its earlier snapshot. Keep this page open while collecting files.</p>
+        <p id="overstockStatus" role="status"></p>
+        <p id="overstockCounts"></p>
+        <button type="button" id="overstockDownload" disabled>Download Excel</button>
+        <details style="margin:14px 0">
+            <summary>Match Barter stores to Max Stock stores</summary>
+            <div class="tablewrap"><table>
+                <thead><tr><th>Barter store</th><th>SKUs</th><th>Max Stock store</th></tr></thead>
+                <tbody id="overstockMappings"></tbody>
+            </table></div>
+        </details>
+        <div class="grid2">
+            <div><label for="overstockStore">Max Stock location</label>
+                <select id="overstockStore"><option value="">All locations</option></select></div>
+            <div><label for="overstockSearch">Search SKU, product or store</label>
+                <input type="search" id="overstockSearch"></div>
+        </div>
+        <p class="muted">Edit Max Stock in the table. The download keeps the edits. Blank comparison fields indicate missing or ambiguous source data.</p>
+        <div class="tablewrap"><table>
+            <thead><tr><th>Store</th><th>SKU</th><th>Product</th><th>MAX STOCK</th><th>ONHAND</th><th>OVER STOCK</th><th>REMARK</th></tr></thead>
+            <tbody id="overstockRows"></tbody>
+        </table></div>
+        <div class="row" style="margin-top:12px">
+            <button type="button" id="overstockPrevious" disabled>Previous</button>
+            <span id="overstockPage" role="status"></span>
+            <button type="button" id="overstockNext" disabled>Next</button>
+        </div>
+    </div>
+</section>
  
 <div id="notice" class="message hidden"></div>
 <aside id="nemsEncodingReminder" class="message hidden" aria-label="Store encoding reminder"
@@ -1670,6 +1711,7 @@ function nemsStartSession(accessToken, user, page) {
                 currentUser.role === 'STORE';
  
             const canViewHistory = true;
+            el('overstockNav').classList.toggle('hidden',!nemsCanUseOverstock());
             document.querySelectorAll('.meetingReportsOnly').forEach(n=>n.classList.toggle('hidden',!['ADMIN','HEAD','AS','AOM'].includes(currentUser.role)));
  
             document.querySelectorAll(
@@ -1725,6 +1767,7 @@ function nemsStartSession(accessToken, user, page) {
 }
 
 function logout() {
+    document.dispatchEvent(new Event('nems:logout'));
     document.querySelectorAll('dialog[data-nems-action][open],dialog[data-hvi-private][open]').forEach(dialog=>dialog.close());
     nemsReadEpoch++; nemsCatalogReads.clear();
     try { sessionStorage.removeItem(nemsSessionKey); sessionStorage.removeItem('nems-last-page'); } catch (_) {}
@@ -1764,7 +1807,13 @@ function logout() {
 // NAVIGATION
 // ==========================================
  
+function nemsCanUseOverstock() {
+    return currentUser?.role==='ADMIN' &&
+        currentUser.email?.trim().toLowerCase()==='opcassistant.ho@cardindogrosir.com';
+}
+
 function showPage(page) {
+    if (page==='overstock' && !nemsCanUseOverstock()) return;
     const adminPages = [
         'products',
         'suppliers'
@@ -6609,6 +6658,7 @@ nemsAddActionLauncher(el('storeForm'),'Encode store monitoring');
     } finally { notice.remove(); btn.disabled = false; }
 })();
 </script>
+<script src="/nems-overstock.js" defer></script>
 <script src="/nems-keyboard.js" defer></script>
 </body>
 </html>

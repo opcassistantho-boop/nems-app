@@ -61,6 +61,15 @@ app.use(
     )
 );
  
+// Workbook tools run in the browser so large reports do not use the server upload limit.
+app.get('/nems-overstock-zip.js',(req,res)=>{
+    const dependency = require.resolve('jszip/dist/jszip.min.js',{paths:[path.dirname(require.resolve('exceljs'))]});
+    res.sendFile(dependency);
+});
+app.get('/nems-overstock-xlsx.js',(req,res)=>{
+    res.sendFile(path.join(path.dirname(require.resolve('xlsx')),'dist','xlsx.full.min.js'));
+});
+
 // Public shell: browser revalidates every time; compression uses the same middleware as JSON.
 const nemsShell = require('node:fs').readFileSync(path.join(__dirname,'index.html'));
 app.get('/', (req, res) => {
