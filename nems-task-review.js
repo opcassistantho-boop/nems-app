@@ -84,7 +84,7 @@ function register({app,pool,authenticate,adminOnly,secureRoute,accessibleStores}
     ORDER BY sp.supplier_name,a.assignment_id`,[d.assignment_ids,d.store_id])).rows;
   if(!tasks.length)throw new Error('No unfinished active tasks remain in this assignment batch');
   const lines=tasks.map((a,i)=>`${i+1}. ${a.supplier_name}\nTask #${a.assignment_id} | Scope: ${a.expiry_scope} | Deadline: ${a.due_at?new Date(a.due_at).toLocaleString('en-GB',{timeZone:'Asia/Manila'})+' (Philippine time)':'None'}`);
-  return `${row.subject}\n\nStore: ${tasks[0].store_name}\n${tasks.length} monitoring task(s) were assigned together.\n\n${lines.join('\n\n')}\n\nOpen NEMS > My Task. Confirm actual quantities and expiration dates, or NO STOCK. Save each item, then Submit the task before its deadline. Check the pack description; do not encode case quantities as pieces.\nhttps://nems-app.onrender.com/`;
+  return `${row.subject}\n\nStore: ${tasks[0].store_name}\n${tasks.length} monitoring task(s) were assigned together.\n\n${lines.join('\n\n')}\n\nOpen NEMS > My Task. Confirm actual quantities and expiration dates, or NO STOCK. Save each item, then Submit the task before its deadline. Check the pack description; do not encode case quantities as pieces.\nhttps://card--nems-northflank-test--zfskphj5d2xb.code.run/`;
  }};
 }
 module.exports={analyze,possiblePack,visibilityCandidate,applyReview,queueBatch,register,idsOf};
