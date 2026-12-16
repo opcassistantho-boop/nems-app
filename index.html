@@ -3923,27 +3923,47 @@ async function nemsTaskReopen(assignmentId) {
     }
 }
  
+let nemsTaskLoadVersion = 0;
 async function nemsTaskLoad() {
     if (currentUser?.role !== 'ADMIN') return;
-    try {
-        const [stores, suppliers, assignments] = await Promise.all([
-            api('/api/admin/task-stores'),
-            api('/api/admin/suppliers'),
-            api('/api/admin/task-groups?'+new URLSearchParams({page:nemsAdminTaskPage,limit:50,search:el('nemsTaskListSearch').value,status:el('nemsTaskStatus').value}))
-        ]);
-        nemsTaskStores = Array.isArray(stores) ? stores : [];
-        nemsTaskSuppliers = Array.isArray(suppliers) ? suppliers : [];
-        nemsTaskGroups = assignments.records || [];
-        nemsTaskStoresRender();
-        nemsTaskSuppliersRender();
-        nemsTaskRowsRender();
-        let pager=el('nemsAdminTaskPager');if(!pager){pager=document.createElement('div');pager.id='nemsAdminTaskPager';el('nemsTaskListCount').after(pager);}
-        pager.innerHTML=nemsPagerHTML('admin-tasks',nemsAdminTaskPage,assignments.has_more);nemsBindPager(pager,()=>nemsAdminTaskPage--,()=>nemsAdminTaskPage++,nemsTaskLoad);
-    } catch (error) {
-        showMessage(error.message, true);
-    }
+    const version = ++nemsTaskLoadVersion;
+    const user = currentUser;
+    const isCurrent = () => version === nemsTaskLoadVersion && currentUser === user;
+    const params = new URLSearchParams({
+        page: nemsAdminTaskPage, limit: 50,
+        search: el('nemsTaskListSearch').value, status: el('nemsTaskStatus').value
+    });
+    const sections = ['stores', 'suppliers', 'assignment history'];
+    const results = await Promise.allSettled([
+        api('/api/admin/task-stores').then(stores => {
+            if (!isCurrent()) return;
+            nemsTaskStores = Array.isArray(stores) ? stores : [];
+            nemsTaskStoresRender();
+        }),
+        api('/api/admin/suppliers').then(suppliers => {
+            if (!isCurrent()) return;
+            nemsTaskSuppliers = Array.isArray(suppliers) ? suppliers : [];
+            nemsTaskSuppliersRender();
+        }),
+        api('/api/admin/task-groups?' + params).then(assignments => {
+            if (!isCurrent()) return;
+            nemsTaskGroups = assignments.records || [];
+            nemsTaskRowsRender();
+            let pager = el('nemsAdminTaskPager');
+            if (!pager) {
+                pager = document.createElement('div');
+                pager.id = 'nemsAdminTaskPager';
+                el('nemsTaskListCount').after(pager);
+            }
+            pager.innerHTML = nemsPagerHTML('admin-tasks', nemsAdminTaskPage, assignments.has_more);
+            nemsBindPager(pager, () => nemsAdminTaskPage--, () => nemsAdminTaskPage++, nemsTaskLoad);
+        })
+    ]);
+    if (!isCurrent()) return;
+    const failed = sections.filter((_, index) => results[index].status === 'rejected');
+    if (failed.length) showMessage('Could not load ' + failed.join(', ') + '. Click Refresh to try again.', true);
 }
- 
+
 async function nemsReviewTaskProducts(supplierIds,storeIds){
  const data=await api('/api/admin/task-review/preview',{method:'POST',body:JSON.stringify({supplier_ids:supplierIds})});
  if(!data.products.length)return confirm(`Assign ${supplierIds.length} supplier(s) to ${storeIds.length} store(s)? No pack or exact-duplicate candidates were found. Each store will receive one combined email for newly created tasks.`)?{token:data.token,decisions:[]}:null;
