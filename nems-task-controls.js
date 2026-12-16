@@ -11,10 +11,32 @@ function selection(body){
 module.exports=function registerTaskControls({app,pool,authenticate,adminOnly,secureRoute,transaction,taskTrackerSQL,scalePageQuery,notify,accessibleStores}){
  const route=[authenticate,adminOnly];
  app.get('/api/admin/task-groups',...route,secureRoute(async(req,res)=>{
-  const {sql,args}=taskTrackerSQL(req.user,{search:req.query.search});
+  const search=String(req.query.search||'').trim().slice(0,100);
   const status=String(req.query.status||'');
   if(status&&!['PENDING','OVERDUE','SUBMITTED','CANCELLED','CLOSED'].includes(status))throw fault(400,'Invalid status');
-  const values=[...args];if(status)values.push(status);
+  const values=[];
+  if(search)values.push(search);
+  if(status)values.push(status);
+  const sql=`WITH latest_submissions AS (
+    SELECT assignment_id,MAX(submitted_at) AS submitted_at
+    FROM public.nems_monitoring_submissions GROUP BY assignment_id
+   ), latest_reopens AS (
+    SELECT assignment_id,MAX(reopened_at) AS reopened_at
+    FROM public.nems_task_reopen_history GROUP BY assignment_id
+   )
+   SELECT a.supplier_id,sp.supplier_name,a.store_id,a.assigned_at,
+    COALESCE(a.due_at,((a.due_date+1)::timestamp AT TIME ZONE 'Asia/Manila')) AS due_at,
+    CASE WHEN a.status='CANCELLED' THEN 'CANCELLED'
+      WHEN sub.submitted_at>COALESCE(h.reopened_at,'-infinity'::timestamptz) THEN 'SUBMITTED'
+      WHEN a.status<>'ACTIVE' THEN 'CLOSED'
+      WHEN COALESCE(a.due_at,((a.due_date+1)::timestamp AT TIME ZONE 'Asia/Manila'))<NOW() THEN 'OVERDUE'
+      ELSE 'PENDING' END AS display_status
+   FROM public.nems_task_assignments a
+   JOIN public.stores s ON s.store_id=a.store_id
+   JOIN public.suppliers sp ON sp.supplier_id=a.supplier_id
+   LEFT JOIN latest_submissions sub ON sub.assignment_id=a.assignment_id
+   LEFT JOIN latest_reopens h ON h.assignment_id=a.assignment_id
+   ${search?"WHERE POSITION(LOWER($1) IN LOWER(CONCAT_WS(' ',s.store_name,sp.supplier_name,a.assignment_id::text)))>0":''}`;
   const group=`SELECT supplier_id,supplier_name,COUNT(DISTINCT store_id)::int AS stores,
    COUNT(*) FILTER(WHERE display_status='PENDING')::int AS pending,
    COUNT(*) FILTER(WHERE display_status='OVERDUE')::int AS overdue,
