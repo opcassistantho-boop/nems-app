@@ -66,15 +66,24 @@ async function queueBatch(c,created,actor,review){
  if(!created.length)return {emails:0,batch_id:null};
  const assignmentIds=created.map(a=>a.assignment_id);
  const batch=(await c.query(`INSERT INTO public.nems_task_email_batches(assigned_by,assignment_ids,product_review) VALUES($1,$2::jsonb,$3::jsonb) RETURNING batch_id`,[actor,JSON.stringify(assignmentIds),JSON.stringify(review||{})])).rows[0];
- const stores=(await c.query(`SELECT s.store_id,s.store_email,s.store_name,jsonb_agg(a.assignment_id ORDER BY a.assignment_id) AS assignment_ids
-   FROM public.nems_task_assignments a JOIN public.stores s ON s.store_id=a.store_id WHERE a.assignment_id=ANY($1::bigint[]) AND s.store_email IS NOT NULL GROUP BY s.store_id,s.store_email,s.store_name`,[assignmentIds])).rows;
- for(const s of stores){
-  const delivery=(await c.query(`INSERT INTO public.nems_task_batch_deliveries(batch_id,store_id,recipient_email,assignment_ids,email_id)
-   VALUES($1,$2,LOWER($3),$4::jsonb,nextval(pg_get_serial_sequence('public.nems_email_notifications','email_id'))) ON CONFLICT(batch_id,store_id) DO NOTHING RETURNING email_id`,[batch.batch_id,s.store_id,s.store_email,JSON.stringify(s.assignment_ids)])).rows[0];
-  if(!delivery)continue;
-  await c.query(`INSERT INTO public.nems_email_notifications(email_id,recipient_email,subject,message) VALUES($1,LOWER($2),$3,$4)`,[delivery.email_id,s.store_email,'NEMS new task assignments · '+batch.batch_id,'New monitoring tasks assigned. Store access and task status will be checked before sending.']);
+ const deliveries=await c.query(`INSERT INTO public.nems_task_batch_deliveries
+   (batch_id,store_id,recipient_email,assignment_ids,email_id)
+   SELECT $1,s.store_id,LOWER(s.store_email),jsonb_agg(a.assignment_id ORDER BY a.assignment_id),
+     nextval(pg_get_serial_sequence('public.nems_email_notifications','email_id'))
+   FROM public.nems_task_assignments a
+   JOIN public.stores s ON s.store_id=a.store_id
+   WHERE a.assignment_id=ANY($2::bigint[]) AND NULLIF(TRIM(s.store_email),'') IS NOT NULL
+   GROUP BY s.store_id,s.store_email
+   ON CONFLICT(batch_id,store_id) DO NOTHING
+   RETURNING email_id,recipient_email`,[batch.batch_id,assignmentIds]);
+ if(deliveries.rowCount){
+  await c.query(`INSERT INTO public.nems_email_notifications(email_id,recipient_email,subject,message)
+   SELECT email_id,recipient_email,$2,$3
+   FROM jsonb_to_recordset($1::jsonb) AS delivery(email_id bigint,recipient_email text)`,
+   [JSON.stringify(deliveries.rows),'NEMS new task assignments · '+batch.batch_id,
+    'New monitoring tasks assigned. Store access and task status will be checked before sending.']);
  }
- return {emails:stores.length,batch_id:batch.batch_id};
+ return {emails:deliveries.rowCount,batch_id:batch.batch_id};
 }
 function register({app,pool,authenticate,adminOnly,secureRoute,accessibleStores}){
  app.post('/api/admin/task-review/preview',authenticate,adminOnly,secureRoute(async(req,res)=>{

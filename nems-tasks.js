@@ -194,12 +194,14 @@ module.exports = function registerTaskRoutes({
             }
  
             let client;
+            let phase = 'database connection';
  
             try {
                 client = await pool.connect();
  
                 await client.query('BEGIN');
  
+                phase = 'supplier and store validation';
                 const supplierCheck = await client.query(
                     `
                     SELECT supplier_id
@@ -233,10 +235,13 @@ module.exports = function registerTaskRoutes({
                 }
  
                 // Serialize task creation so concurrent admins cannot create duplicate pairs.
+                phase = 'assignment lock';
                 await transactionLocks.acquire(client, 'task-create');
+                phase = 'product review';
                 const visibilityReview=await taskReview.applyReview(client, body.product_review, supplierIds);
                 const assignedSupplierIds=visibilityReview.includedIds;
                 const assignmentBatch=randomUUID();
+                phase = 'task insertion';
                 const result=await client.query(`
                     INSERT INTO public.nems_task_assignments
                     (store_id,supplier_id,assigned_by,expiry_scope,due_at,due_date,status,assignment_batch)
@@ -248,9 +253,12 @@ module.exports = function registerTaskRoutes({
                     RETURNING *`,[storeIds,assignedSupplierIds,assignedBy,scope,dueAt,assignmentBatch]);
                 const created=result.rows;
                 const skipped=storeIds.length*assignedSupplierIds.length-created.length;
+                phase = 'email queue';
                 const emailBatch=await taskReview.queueBatch(client,created,assignedBy,body.product_review);
+                phase = 'in-app notifications';
                 const popupNotifications=await queueTaskAssignmentAlerts(client,created,assignedBy);
 
+                phase = 'commit';
                 await client.query('COMMIT');
  
                 return res.status(201).json({
@@ -264,6 +272,7 @@ module.exports = function registerTaskRoutes({
                     tasks: created
                 });
             } catch (error) {
+                if (!error.status) console.error('[NEMS assignment creation]', phase, error.code || error.name);
                 if (client) {
                     try {
                         await client.query('ROLLBACK');
