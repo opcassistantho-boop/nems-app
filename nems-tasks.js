@@ -235,6 +235,7 @@ module.exports = function registerTaskRoutes({
                 // Serialize task creation so concurrent admins cannot create duplicate pairs.
                 await transactionLocks.acquire(client, 'task-create');
                 const visibilityReview=await taskReview.applyReview(client, body.product_review, supplierIds);
+                const assignedSupplierIds=visibilityReview.includedIds;
                 const assignmentBatch=randomUUID();
                 const result=await client.query(`
                     INSERT INTO public.nems_task_assignments
@@ -244,9 +245,9 @@ module.exports = function registerTaskRoutes({
                     CROSS JOIN unnest($2::bigint[]) AS sp(supplier_id)
                     WHERE NOT EXISTS (SELECT 1 FROM public.nems_task_assignments a
                         WHERE a.store_id=st.store_id AND a.supplier_id=sp.supplier_id AND a.assignment_batch=$6::uuid)
-                    RETURNING *`,[storeIds,supplierIds,assignedBy,scope,dueAt,assignmentBatch]);
+                    RETURNING *`,[storeIds,assignedSupplierIds,assignedBy,scope,dueAt,assignmentBatch]);
                 const created=result.rows;
-                const skipped=storeIds.length*supplierIds.length-created.length;
+                const skipped=storeIds.length*assignedSupplierIds.length-created.length;
                 const emailBatch=await taskReview.queueBatch(client,created,assignedBy,body.product_review);
                 const popupNotifications=await queueTaskAssignmentAlerts(client,created,assignedBy);
 

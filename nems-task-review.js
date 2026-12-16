@@ -27,14 +27,16 @@ const key=p=>barcode(p.master_barcode)&&normalize(p.product_name)?normalize(p.su
 function analyze(rows,supplierIds){
  const sorted=[...rows].sort((a,b)=>Number(a.product_id)-Number(b.product_id));const groups=new Map();
  for(const p of sorted){const k=key(p);if(k){if(!groups.has(k))groups.set(k,[]);groups.get(k).push(p);}}
- const candidates=sorted.filter(p=>possiblePack(p.product_name)||(key(p)&&groups.get(key(p)).length>1)).map(p=>{
+ const isCandidate=p=>possiblePack(p.product_name)||(key(p)&&groups.get(key(p)).length>1);
+ const fixedVisible=new Set(sorted.filter(p=>p.store_task_visible===true&&!isCandidate(p)).map(p=>Number(p.supplier_id)));
+ const candidates=sorted.filter(p=>isCandidate(p)||!fixedVisible.has(Number(p.supplier_id))).map(p=>{
   const group=key(p)?groups.get(key(p)):[];const duplicate=group.length>1;
   const visible=group.filter(x=>x.store_task_visible===true);const keeper=visible[0];
   return {...p,possible_pack:possiblePack(p.product_name),duplicate_group:duplicate?crypto.createHash('sha256').update(key(p)).digest('hex').slice(0,24):null,
    suggested_visible:duplicate&&visible.length>1?Number(p.product_id)===Number(keeper.product_id):p.store_task_visible===true};
  });
  const token=crypto.createHash('sha256').update(JSON.stringify([supplierIds,sorted.map(p=>[p.product_id,p.supplier_id,p.product_name,p.master_barcode,p.sku,p.landed_cost,p.store_task_visible,p.revision])])).digest('hex');
- return {token,products:candidates,total_products:rows.length};
+ return {token,products:candidates,total_products:rows.length,fixed_visible_supplier_ids:[...fixedVisible]};
 }
 async function readProducts(c,ids,lock=false){
  const result=await c.query(`SELECT p.product_id,p.sku,p.product_name,p.supplier_name,p.master_barcode,p.landed_cost,p.store_task_visible,md5(to_jsonb(p)::text) AS revision,
@@ -48,10 +50,17 @@ async function applyReview(c,review,ids){
  if(!review||review.token!==expected.token||!Array.isArray(review.decisions))throw fault(409,'Product list changed or review is missing. Open the pack/duplicate review again.');
  const decisions=new Map();for(const r of review.decisions){if(!r||!Number.isSafeInteger(Number(r.product_id))||typeof r.visible!=='boolean'||decisions.has(Number(r.product_id)))throw fault(400,'Invalid visibility choices');decisions.set(Number(r.product_id),r.visible);}
  if(decisions.size!==expected.products.length||expected.products.some(p=>!decisions.has(Number(p.product_id))))throw fault(409,'Review every suggested pack and duplicate product before creating tasks.');
- const visibleDuplicates=new Set();for(const p of expected.products){if(p.duplicate_group&&decisions.get(Number(p.product_id))){if(visibleDuplicates.has(p.duplicate_group))throw fault(400,'Keep only one visible record for each exact duplicate group.');visibleDuplicates.add(p.duplicate_group);}}
- for(const supplierId of ids){const products=rows.filter(p=>Number(p.supplier_id)===Number(supplierId));if(!products.some(p=>decisions.has(Number(p.product_id))?decisions.get(Number(p.product_id)):p.store_task_visible===true))throw fault(400,'No visible active products remain for '+(products[0]?.supplier_name||('supplier #'+supplierId))+'. Keep an item visible or remove this supplier from the assignment.');}
- if(expected.products.length)await c.query(`UPDATE public.products p SET store_task_visible=x.visible FROM jsonb_to_recordset($1::jsonb) AS x(product_id int,visible boolean) WHERE p.product_id=x.product_id AND p.store_task_visible IS DISTINCT FROM x.visible`,[JSON.stringify([...decisions].map(([product_id,visible])=>({product_id,visible})))]);
- return {reviewed:decisions.size,hidden:[...decisions.values()].filter(v=>!v).length};
+ const excluded=review.excluded_supplier_ids??[];
+ if(!Array.isArray(excluded)||excluded.some(id=>!Number.isSafeInteger(id)||!ids.includes(id)))throw fault(400,'Invalid suppliers to remove.');
+ const excludedIds=new Set(excluded);
+ const includedIds=ids.filter(id=>!excludedIds.has(id));
+ if(!includedIds.length)throw fault(400,'Keep at least one supplier in the assignment.');
+ const includedProducts=expected.products.filter(p=>!excludedIds.has(Number(p.supplier_id)));
+ const visibleDuplicates=new Set();for(const p of includedProducts){if(p.duplicate_group&&decisions.get(Number(p.product_id))){if(visibleDuplicates.has(p.duplicate_group))throw fault(400,'Keep only one visible record for each exact duplicate group.');visibleDuplicates.add(p.duplicate_group);}}
+ for(const supplierId of includedIds){const products=rows.filter(p=>Number(p.supplier_id)===Number(supplierId));if(!products.some(p=>decisions.has(Number(p.product_id))?decisions.get(Number(p.product_id)):p.store_task_visible===true))throw fault(400,'No visible active products remain for '+(products[0]?.supplier_name||('supplier #'+supplierId))+'. Keep an item visible or remove this supplier from the assignment.');}
+ const updates=includedProducts.map(p=>({product_id:Number(p.product_id),visible:decisions.get(Number(p.product_id))}));
+ if(updates.length)await c.query(`UPDATE public.products p SET store_task_visible=x.visible FROM jsonb_to_recordset($1::jsonb) AS x(product_id int,visible boolean) WHERE p.product_id=x.product_id AND p.store_task_visible IS DISTINCT FROM x.visible`,[JSON.stringify(updates)]);
+ return {reviewed:updates.length,hidden:updates.filter(p=>!p.visible).length,includedIds};
 }
 async function queueBatch(c,created,actor,review){
  if(!created.length)return {emails:0,batch_id:null};

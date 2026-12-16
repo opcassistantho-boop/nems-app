@@ -3966,15 +3966,30 @@ async function nemsTaskLoad() {
 
 async function nemsReviewTaskProducts(supplierIds,storeIds){
  const data=await api('/api/admin/task-review/preview',{method:'POST',body:JSON.stringify({supplier_ids:supplierIds})});
- if(!data.products.length)return confirm(`Assign ${supplierIds.length} supplier(s) to ${storeIds.length} store(s)? No pack or exact-duplicate candidates were found. Each store will receive one combined email for newly created tasks.`)?{token:data.token,decisions:[]}:null;
+ if(!data.products.length && supplierIds.every(id=>data.fixed_visible_supplier_ids.includes(id)))return confirm(`Assign ${supplierIds.length} supplier(s) to ${storeIds.length} store(s)? No pack or exact-duplicate candidates were found. Each store will receive one combined email for newly created tasks.`)?{token:data.token,decisions:[]}:null;
  return new Promise(resolve=>{
   const dialog=document.createElement('dialog');dialog.style.cssText='width:min(1100px,92vw);max-height:90vh;overflow:auto;border:0;border-radius:12px;padding:24px;color:#142b47';
-  dialog.innerHTML=`<h2>Review packs and duplicate products</h2><p>Only possible cases/packs (CS, BOX, X12, X24, X64, etc.) and exact duplicate candidates are shown. Other products are unchanged.</p><p><strong>Checked = visible in My Task. Unchecked = hidden.</strong> Keep packs visible when they are sold as packs. For the same product name and barcode within one supplier, choose at most one visible record. The suggested duplicate choice keeps the first currently visible record; you can change it.</p><p>These supplier visibility choices apply to all stores' existing and new tasks. Nothing changes until you confirm below. Product and stock records are not deleted. At least one active product must remain visible per selected supplier; otherwise remove that supplier from this assignment.</p><div class="nems-task-grid"><div><label>Supplier</label><select data-review-supplier></select></div><div><label>Search suggested products</label><input data-review-search type="search" placeholder="Product, SKU or barcode"></div></div><p data-review-count></p><div class="tablewrap" style="max-height:44vh;overflow:auto"><table><thead><tr><th>Show in My Task</th><th>Product / SKU / ID</th><th>Barcode</th><th>Landed cost</th><th>Why shown</th><th>Choice</th></tr></thead><tbody data-review-rows></tbody></table></div><p>${supplierIds.length} supplier(s) × ${storeIds.length} store(s). Previous assignments stay separate; new task IDs are created for this round. Each store receives one combined email for the new tasks created in this batch.</p><button type="button" data-review-cancel>Cancel</button> <button type="button" data-review-confirm>Confirm choices and create tasks</button>`;
+  dialog.innerHTML=`<h2>Review packs and duplicate products</h2><p>Review possible packs, duplicates, and products for suppliers that could be left without a visible item.</p><p><strong>Checked = visible in My Task. Unchecked = hidden.</strong> Keep packs visible when they are sold as packs. For the same product name and barcode within one supplier, choose at most one visible record. The suggested duplicate choice keeps the first currently visible record; you can change it.</p><p>These supplier visibility choices apply to all stores' existing and new tasks. Nothing changes until you confirm below. Product and stock records are not deleted. At least one active product must remain visible per selected supplier; otherwise remove that supplier from this assignment.</p><div class="nems-task-grid"><div><label>Supplier</label><select data-review-supplier></select></div><div><label>Search suggested products</label><input data-review-search type="search" placeholder="Product, SKU or barcode"></div></div><p data-review-count></p><div class="tablewrap" style="max-height:44vh;overflow:auto"><table><thead><tr><th>Show in My Task</th><th>Product / SKU / ID</th><th>Barcode</th><th>Landed cost</th><th>Why shown</th><th>Choice</th></tr></thead><tbody data-review-rows></tbody></table></div><section data-review-blocked aria-live="polite"></section><p><span data-review-batch></span> Previous assignments stay separate; new task IDs are created for this round. Each store receives one combined email for the new tasks created in this batch.</p><button type="button" data-review-cancel>Cancel</button> <button type="button" data-review-confirm>Confirm choices and create tasks</button>`;
   document.body.appendChild(dialog);const q=s=>dialog.querySelector(s),choices=new Map(data.products.map(p=>[Number(p.product_id),p.suggested_visible]));
+  const removed=new Set(), fixedVisible=new Set(data.fixed_visible_supplier_ids);
+  const names=new Map(nemsTaskSuppliers.map(s=>[Number(s.supplier_id),s.supplier_name]));
+  const productsBySupplier=new Map(supplierIds.map(id=>[id,[]]));
+  for(const p of data.products)productsBySupplier.get(Number(p.supplier_id)).push(p);
   const suppliers=[...new Map(data.products.map(p=>[String(p.supplier_id),p.supplier_name])).entries()];
   q('[data-review-supplier]').innerHTML=suppliers.map(([id,name])=>`<option value="${Number(id)}">${escapeHtml(name)}</option>`).join('');
   const finish=value=>{dialog.close();dialog.remove();resolve(value);};dialog.addEventListener('cancel',e=>{e.preventDefault();finish(null);});
   const render=()=>{
+   const blocked=supplierIds.filter(id=>!removed.has(id)&&!fixedVisible.has(id)&&!productsBySupplier.get(id).some(p=>choices.get(Number(p.product_id))));
+   const name=id=>escapeHtml(names.get(id)||('Supplier #'+id));
+   q('[data-review-blocked]').innerHTML=blocked.map(id=>{
+    const products=productsBySupplier.get(id);
+    return `<div><strong>${name(id)}</strong> has no visible active products.
+      ${products.length?`<select aria-label="Product to show for ${name(id)}" data-show-choice="${id}">${products.map(p=>`<option value="${Number(p.product_id)}">${escapeHtml(p.product_name)} (SKU ${escapeHtml(p.sku||'—')})</option>`).join('')}</select>
+      <button type="button" data-show-supplier="${id}">Show selected product</button>`:'No active products available.'}
+      <button type="button" data-remove-supplier="${id}">Remove from this batch</button></div>`;
+   }).join('')+[...removed].map(id=>`<div>${name(id)} removed from this batch. <button type="button" data-undo-supplier="${id}">Undo</button></div>`).join('');
+   q('[data-review-batch]').textContent=`${supplierIds.length-removed.size} supplier(s) × ${storeIds.length} store(s).`;
+   q('[data-review-confirm]').disabled=blocked.length>0||removed.size===supplierIds.length;
    const id=q('[data-review-supplier]').value,term=q('[data-review-search]').value.trim().toLowerCase(),all=data.products.filter(p=>String(p.supplier_id)===id);
    const visible=all.filter(p=>[p.product_name,p.sku,p.master_barcode].join(' ').toLowerCase().includes(term));
    q('[data-review-count]').textContent=`${visible.length} matching suggestions · ${all.length} suggestions for this supplier · ${data.products.filter(p=>!choices.get(Number(p.product_id))).length} hidden across the reviewed suppliers`;
@@ -3982,7 +3997,18 @@ async function nemsReviewTaskProducts(supplierIds,storeIds){
   };
   q('[data-review-supplier]').onchange=()=>{q('[data-review-search]').value='';render();};q('[data-review-search]').oninput=render;
   q('[data-review-rows]').onchange=e=>{const c=e.target.closest('[data-review-product]');if(!c)return;const id=Number(c.dataset.reviewProduct),p=data.products.find(p=>Number(p.product_id)===id);if(c.checked&&p.duplicate_group)for(const other of data.products)if(other.duplicate_group===p.duplicate_group)choices.set(Number(other.product_id),false);choices.set(id,c.checked);render();};
-  q('[data-review-cancel]').onclick=()=>finish(null);q('[data-review-confirm]').onclick=()=>finish({token:data.token,decisions:[...choices].map(([product_id,visible])=>({product_id,visible}))});
+  q('[data-review-blocked]').onclick=e=>{
+   const button=e.target.closest('button');
+   if(!button)return;
+   const {showSupplier,removeSupplier,undoSupplier}=button.dataset;
+   if(showSupplier){
+    const productId=Number(q(`[data-show-choice="${Number(showSupplier)}"]`).value);
+    choices.set(productId,true);
+   }else if(removeSupplier)removed.add(Number(removeSupplier));
+   else if(undoSupplier)removed.delete(Number(undoSupplier));
+   render();
+  };
+  q('[data-review-cancel]').onclick=()=>finish(null);q('[data-review-confirm]').onclick=()=>finish({token:data.token,excluded_supplier_ids:[...removed],decisions:[...choices].map(([product_id,visible])=>({product_id,visible}))});
   render();dialog.showModal();
  });
 }
