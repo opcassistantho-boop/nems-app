@@ -6,7 +6,7 @@ const crypto = require('crypto');
  
 // NEMS ADMIN User Management. This module never exposes the Supabase secret to browsers.
  
-module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnly, passwordHistory, localAuth }) {
+module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnly, passwordHistory, localAuth, delegatedAccess }) {
  
     const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
  
@@ -499,7 +499,18 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
  
  
  
-    app.post('/api/admin/users', ...route, async (req, res) => {
+    app.get('/api/delegated-access/user-locations', authenticate, delegatedAccess.requirePermission('add_users'), async (_req, res) => {
+        try {
+            const { rows } = await pool.query(
+                "SELECT store_id, store_name FROM public.stores WHERE status='ACTIVE' ORDER BY store_name"
+            );
+            res.json(rows);
+        } catch (error) {
+            fail(res, 503, 'Could not load locations.');
+        }
+    });
+
+    app.post('/api/admin/users', authenticate, delegatedAccess.requirePermission('add_users'), async (req, res) => {
  
         const body = req.body || {};
  
@@ -509,6 +520,10 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
  
         const role = String(body.role || '').toUpperCase();
  
+        if (req.user.role !== 'ADMIN' && role !== 'STORE') {
+            return fail(res, 403, 'Delegated access can only create Store accounts');
+        }
+
         const password = body.password;
  
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 255 ||

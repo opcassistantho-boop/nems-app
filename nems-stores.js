@@ -1,7 +1,7 @@
 'use strict';
  
 // ADMIN-only store registry. Does not create Supabase Auth accounts.
-module.exports = function registerStoreManagement({ app, pool, authenticate, adminOnly }) {
+module.exports = function registerStoreManagement({ app, pool, authenticate, adminOnly, delegatedAccess }) {
     const guard = [authenticate, adminOnly];
     const clean = v => String(v == null ? '' : v).trim();
     const email = v => clean(v).toLowerCase();
@@ -20,7 +20,7 @@ module.exports = function registerStoreManagement({ app, pool, authenticate, adm
         }
     });
  
-    app.post('/api/admin/stores', ...guard, async (req, res) => {
+    app.post('/api/admin/stores', authenticate, delegatedAccess.requirePermission('add_stores'), async (req, res) => {
         const name = clean(req.body?.store_name);
         const mail = email(req.body?.store_email);
         if (!name || name.length > 255) return bad(res, 400, 'Store name is required (maximum 255 characters)');

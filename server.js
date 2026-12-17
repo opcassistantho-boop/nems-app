@@ -2122,12 +2122,14 @@ require('./nems-tasks')({
     adminOnly, storeScope, lockProduct, assertDatesNotArchived, businessDate, scanOverdueTasks: async()=>{}
 });
  
+const delegatedAccess = require('./nems-delegated-access')({ app, pool, authenticate });
+
 // ADMIN USER MANAGEMENT ROUTES
-const userManagement = require('./nems-users')({ app, pool, authenticate, adminOnly, passwordHistory, localAuth });
+const userManagement = require('./nems-users')({ app, pool, authenticate, adminOnly, passwordHistory, localAuth, delegatedAccess });
 passwordHistory.register({app,authenticate,adminOnly,pageQuery:scalePageQuery});
  
 // ADMIN STORE MANAGEMENT ROUTES
-require('./nems-stores')({ app, pool, authenticate, adminOnly });
+require('./nems-stores')({ app, pool, authenticate, adminOnly, delegatedAccess });
  
 // NEMS additions use the verified November 4 schema. No startup migrations.
 function businessDate() {
