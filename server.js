@@ -3245,9 +3245,32 @@ const PORT = Number(
     process.env.PORT || 3000
 );
  
+
+async function initializeDcSetup() {
+    const { rows: [check] } = await pool.query(
+        "SELECT to_regclass('public.nems_task_assignments') IS NOT NULL AS is_nems"
+    );
+    if (!check?.is_nems) throw new Error('NEMS task table missing');
+
+    const sql = require('node:fs').readFileSync(
+        require('node:path').join(__dirname, 'nems-delegated-access.sql'),
+        'utf8'
+    );
+    for (const statement of sql.split(';').map(s => s.trim()).filter(Boolean)) {
+        await pool.query(statement);
+    }
+    const { rows } = await pool.query(
+        'SELECT dc_name FROM public.nems_pending_dc_users ORDER BY dc_name'
+    );
+    console.log('[NEMS DC setup] Ready:', rows.map(row => row.dc_name).join(', '));
+}
+
 async function startServer() {
     await transactionLocks.initialize(pool);
     if (localAuth) await localAuth.initialize();
+    void initializeDcSetup().catch(error => {
+        console.error('[NEMS DC setup] Failed:', error.code || error.message);
+    });
     if (process.env.NEMS_DISABLE_BACKGROUND_JOBS !== 'true') {
         setImmediate(() => void meetingReports.tick());
         highValue.start();
