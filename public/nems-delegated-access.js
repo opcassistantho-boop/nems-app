@@ -44,7 +44,7 @@
             if (currentUser?.email !== email) return;
             list.replaceChildren(...names.map(name => {
                 const item = document.createElement('li');
-                item.textContent = name + ' — STORE · Pending login setup';
+                item.textContent = name + ' — AS-style DC access · Pending login setup';
                 return item;
             }));
             section.hidden = names.length === 0;

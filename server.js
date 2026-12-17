@@ -1,4 +1,5 @@
 'use strict';
+const dcScope = require('./nems-dc-scope');
 const transactionLocks = require('./nems-transaction-locks');
  
 const express = require('express');
@@ -481,6 +482,9 @@ async function authenticate(req, res, next) {
         }
  
         req.user = rows[0];
+        if (dcScope.isDcAccount(req.user) && !dcScope.canAccess(req.method, req.path)) {
+            return sendError(res, 403, 'DC accounts can view DC records only.');
+        }
         return await scaleServices.idempotency(req,res,next);
  
     } catch (error) {
@@ -502,6 +506,7 @@ async function authenticate(req, res, next) {
 // ==========================================
  
 function storeScope(user, alias = 'm') {
+    if (dcScope.isDcAccount(user)) return dcScope.scope(alias);
     if (
         ['ADMIN', 'HEAD'].includes(user.role)
     ) {
@@ -796,7 +801,11 @@ app.get(
  
             let args = [];
  
-            if (user.role === 'STORE') {
+            if (dcScope.isDcAccount(user)) {
+                const scope = dcScope.scope('s');
+                query += ' AND ' + scope.sql;
+                args = scope.args;
+            } else if (user.role === 'STORE') {
                 query += `
                     AND s.store_name = $1
                     AND LOWER(s.store_email) = LOWER($2)

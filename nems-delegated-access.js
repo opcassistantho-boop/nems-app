@@ -61,7 +61,7 @@ module.exports = function registerDelegatedAccess({ app, pool, authenticate }) {
                 FROM public.nems_pending_dc_users p
                 WHERE NOT EXISTS (
                     SELECT 1 FROM public.users u
-                    WHERE UPPER(TRIM(u.store_name))=p.dc_name AND u.role='STORE'
+                    WHERE UPPER(TRIM(u.store_name))=p.dc_name AND u.role='AS'
                 )
                 ORDER BY p.dc_name
             `);

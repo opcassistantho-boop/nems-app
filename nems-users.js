@@ -1,6 +1,7 @@
 'use strict';
  
 const crypto = require('crypto');
+const { locations, isDcAccount } = require('./nems-dc-scope');
  
  
  
@@ -524,6 +525,11 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
             return fail(res, 403, 'Delegated access can only create Store accounts');
         }
 
+        const dcName = String(body.dc_name || '').trim();
+        if (dcName && (req.user.role !== 'ADMIN' || role !== 'AS' || !locations.includes(dcName))) {
+            return fail(res, 403, 'Only Admin can create an AS-style DC account.');
+        }
+
         const password = body.password;
  
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 255 ||
@@ -564,7 +570,17 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
  
             let storeIds = [];
  
-            if (role === 'STORE') {
+            if (dcName) {
+                const existingDc = await client.query(
+                    "SELECT 1 FROM public.users WHERE store_name=$1 AND role='AS' LIMIT 1",
+                    [dcName]
+                );
+                if (existingDc.rowCount) {
+                    await client.query('ROLLBACK');
+                    return fail(res, 409, 'An AS-style account already exists for this DC.');
+                }
+                storeName = dcName;
+            } else if (role === 'STORE') {
  
                 const id = integer(body.store_id);
  
@@ -623,7 +639,7 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
  
             );
  
-            if (['AS','AOM'].includes(role)) await setASStores(client, email, storeIds, role);
+            if (!dcName && ['AS','AOM'].includes(role)) await setASStores(client, email, storeIds, role);
  
             await client.query('COMMIT');
  
@@ -717,7 +733,7 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
  
             const existing = await client.query(
  
-                'SELECT email, role, status FROM public.users WHERE LOWER(email)=$1 FOR UPDATE', [email]
+                'SELECT email, role, status, store_name FROM public.users WHERE LOWER(email)=$1 FOR UPDATE', [email]
  
             );
  
@@ -741,7 +757,13 @@ module.exports = function registerUserRoutes({ app, pool, authenticate, adminOnl
  
             let storeIds = [];
  
-            if (role === 'STORE') {
+            if (isDcAccount(existing.rows[0])) {
+                if (role !== 'AS') {
+                    await client.query('ROLLBACK');
+                    return fail(res, 400, 'Keep the AS role when editing a DC account.');
+                }
+                storeName = existing.rows[0].store_name;
+            } else if (role === 'STORE') {
  
                 const id = integer(body.store_id);
  

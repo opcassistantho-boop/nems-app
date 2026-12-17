@@ -4481,10 +4481,18 @@ function nemsUserStoreAvailable(store, role, editingEmail) {
     return owners.length === 0 || (email && owners.some(owner => String(owner).toLowerCase() === email));
 }
 
+const nemsDcNames = ['DC BS', 'DC WAWA', 'DC GS'];
 function nemsUserStorePicker() {
     const role = el('nemsUserRole').value;
     el('nemsUserStoreBox').classList.toggle('hidden', role !== 'STORE');
-    el('nemsUserASBox').classList.toggle('hidden', !['AS','AOM'].includes(role));
+    const edited = nemsUsers.find(user => user.email === nemsEditingEmail);
+    const dc = el('nemsUserDc');
+    const dcEditing = edited?.role === 'AS' && nemsDcNames.includes(edited.store_name);
+    if (dcEditing) dc.value = edited.store_name;
+    else if (role !== 'AS') dc.value = '';
+    dc.disabled = !!edited;
+    el('nemsUserDcBox').classList.toggle('hidden', role !== 'AS' || (!!edited && !dcEditing));
+    el('nemsUserASBox').classList.toggle('hidden', !['AS','AOM'].includes(role) || !!dc.value);
     if (role === 'STORE') {
         el('nemsUserStore').innerHTML = '<option value="">Select store</option>' +
             nemsUserStores.filter(s => s.status === 'ACTIVE').map(s =>
@@ -4578,6 +4586,7 @@ async function nemsUserSave(event) {
     } else {
         payload.email = el('nemsUserEmail').value.trim();
         payload.password = el('nemsUserPassword').value;
+        if (role === 'AS' && el('nemsUserDc').value) payload.dc_name = el('nemsUserDc').value;
         if (!confirm(`Create ${payload.email} as INACTIVE? ADMIN approval will be required before login.`)) return;
     }
     const button = el('nemsUserSave');
@@ -4661,6 +4670,7 @@ function nemsUserSetup() {
         <div id="nemsUserPasswordBox"><label>Temporary password (12+ characters) *</label><input type="password" id="nemsUserPassword" minlength="12" maxlength="128" autocomplete="new-password"></div>
         <div class="hidden" id="nemsUserStatusBox"><label>Approval status</label><select id="nemsUserStatus"><option value="INACTIVE">INACTIVE — not approved</option><option value="ACTIVE">ACTIVE — approved</option></select></div>
         <div class="hidden" id="nemsUserStoreBox"><label>STORE assignment *</label><select id="nemsUserStore"></select><p class="muted">STORE account email must match the registered store email.</p></div>
+        <div class="hidden" id="nemsUserDcBox"><label>DC access</label><select id="nemsUserDc"><option value="">Regular AS access</option><option>DC BS</option><option>DC WAWA</option><option>DC GS</option></select></div>
         <div class="wide hidden" id="nemsUserASBox"><label>Assigned AS or AOM stores *</label><input type="search" id="nemsUserASSearch" placeholder="Search stores by name or email" oninput="nemsFilterASStores()" style="margin-bottom:8px"><div id="nemsUserASStores" class="nems-task-store-list"></div></div>
         </div><div class="formactions"><button id="nemsUserSave" type="submit">Save User</button><button type="button" class="secondary" id="nemsUserCancel">Cancel</button></div></form></div>`;
     el('application').appendChild(page);
@@ -4668,6 +4678,7 @@ function nemsUserSetup() {
     el('nemsUserRefresh').addEventListener('click', nemsUserLoad);
     el('nemsUserSearch').addEventListener('input', nemsUserRender);
     el('nemsUserRole').addEventListener('change', nemsUserStorePicker);
+    el('nemsUserDc').addEventListener('change', nemsUserStorePicker);
     el('nemsUserCancel').addEventListener('click', () => el('nemsUserEditor').classList.add('hidden'));
     el('nemsUserForm').addEventListener('submit', nemsUserSave);
     el('nemsUserRows').addEventListener('click', async event => {
