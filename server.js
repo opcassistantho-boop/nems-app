@@ -3158,7 +3158,14 @@ app.get('/api/scale/task-tracker',authenticate,secureRoute(async(req,res)=>{
         COUNT(*) FILTER(WHERE display_status='SUBMITTED')::int AS submitted,COUNT(*) FILTER(WHERE display_status='PENDING')::int AS pending,
         COUNT(*) FILTER(WHERE display_status='OVERDUE')::int AS overdue,COUNT(*) FILTER(WHERE display_status IN ('CANCELLED','CLOSED'))::int AS closed FROM (${sql}) t`,args)).rows[0];
     const values=[...args];if(status)values.push(status);
-    const page=await scalePageQuery(pool,req.query,`SELECT * FROM (${sql}) t${status?' WHERE t.display_status=$'+values.length:''}`,values,"CASE WHEN t.display_status IN ('PENDING','OVERDUE') THEN 0 WHEN t.display_status='SUBMITTED' THEN 1 ELSE 2 END,t.assigned_at DESC NULLS LAST,t.assignment_id DESC");res.json({...page,summary});
+    let order = "CASE WHEN t.display_status IN ('PENDING','OVERDUE') THEN 0 WHEN t.display_status='SUBMITTED' THEN 1 ELSE 2 END,t.assigned_at DESC NULLS LAST,t.assignment_id DESC";
+    if (req.user.role === 'STORE' && req.query.assigned_order === 'newest') {
+        order = 't.assigned_at DESC NULLS LAST,t.assignment_id DESC';
+    } else if (req.user.role === 'STORE' && req.query.assigned_order === 'oldest') {
+        order = 't.assigned_at ASC NULLS LAST,t.assignment_id ASC';
+    }
+    const page=await scalePageQuery(pool,req.query,`SELECT * FROM (${sql}) t${status?' WHERE t.display_status=$'+values.length:''}`,values,order);
+    res.json({...page,summary});
 }));
 app.get('/api/scale/notifications/count',authenticate,secureRoute(async(req,res)=>{
     const scope=notificationScope(req.user),args=[...scope.args,req.user.email];

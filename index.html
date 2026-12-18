@@ -4177,19 +4177,24 @@ function nemsStoreTaskRender() {
     }).join('') : '<tr><td colspan="7">No tasks found for your store.</td></tr>';
 }
  
+let nemsStoreTaskLoadVersion = 0;
 async function nemsStoreTaskLoad() {
     if (currentUser?.role !== 'STORE') return;
     const account = currentUser.email;
+    const version = ++nemsStoreTaskLoadVersion;
+    const isCurrent = () => currentUser?.role === 'STORE' && currentUser.email === account &&
+        version === nemsStoreTaskLoadVersion;
     el('nemsStoreTaskRows').innerHTML = '<tr><td colspan="7">Loading tasks...</td></tr>';
     try {
-        const result = await api('/api/scale/task-tracker?'+new URLSearchParams({page:nemsStoreTaskPage,limit:50,search:el('nemsStoreTaskSearch').value,status:el('nemsStoreTaskStatus').value}));
-        if (currentUser?.role !== 'STORE' || currentUser.email !== account) return;
+        const result = await api('/api/scale/task-tracker?'+new URLSearchParams({page:nemsStoreTaskPage,limit:50,search:el('nemsStoreTaskSearch').value,status:el('nemsStoreTaskStatus').value,assigned_order:el('nemsStoreTaskOrder').value}));
+        if (!isCurrent()) return;
         if (!Array.isArray(result.records)) throw new Error('Unexpected task response');
         nemsStoreTasks = result.records;
         nemsStoreTaskRender();
         let pager=el('nemsStoreTaskPager');if(!pager){pager=document.createElement('div');pager.id='nemsStoreTaskPager';el('nemsStoreTaskCount').after(pager);}
         pager.innerHTML=nemsPagerHTML('store-tasks',nemsStoreTaskPage,result.has_more);nemsBindPager(pager,()=>nemsStoreTaskPage--,()=>nemsStoreTaskPage++,nemsStoreTaskLoad);
     } catch (error) {
+        if (!isCurrent()) return;
         el('nemsStoreTaskRows').innerHTML = '<tr><td colspan="7">Could not load tasks.</td></tr>';
         showMessage(error.message, true);
     }
@@ -4383,7 +4388,11 @@ function nemsStoreTaskSetup() {
         <p class="muted">Select a task to encode every active product belonging to its supplier.</p>
         <div class="nems-task-grid"><input id="nemsStoreTaskSearch" placeholder="Search supplier or task ID">
           <select id="nemsStoreTaskStatus"><option value="">All statuses</option>
-          <option>PENDING</option><option>OVERDUE</option><option>SUBMITTED</option><option>CANCELLED</option></select></div>
+          <option>PENDING</option><option>OVERDUE</option><option>SUBMITTED</option><option>CANCELLED</option></select>
+          <label for="nemsStoreTaskOrder">Sort by assignment date
+            <select id="nemsStoreTaskOrder"><option value="newest">Latest to oldest</option>
+            <option value="oldest">Oldest to latest</option></select>
+          </label></div>
         <button type="button" id="nemsStoreTaskRefresh">Refresh my tasks</button>
         <p class="muted" id="nemsStoreTaskCount"></p>
         <div class="tablewrap"><table><thead><tr><th>ID</th><th>Supplier</th><th>Scope</th>
@@ -4406,6 +4415,11 @@ function nemsStoreTaskSetup() {
     appRoot.appendChild(page);
     el('nemsStoreTaskSearch').addEventListener('input', ()=>{clearTimeout(nemsStoreTaskTimer);nemsStoreTaskPage=1;nemsStoreTaskTimer=setTimeout(()=>void nemsStoreTaskLoad(),300);});
     el('nemsStoreTaskStatus').addEventListener('change', ()=>{nemsStoreTaskPage=1;void nemsStoreTaskLoad();});
+    el('nemsStoreTaskOrder').addEventListener('change', () => {
+        clearTimeout(nemsStoreTaskTimer);
+        nemsStoreTaskPage = 1;
+        void nemsStoreTaskLoad();
+    });
     el('nemsStoreTaskRefresh').addEventListener('click', nemsStoreTaskLoad);
     el('nemsStoreTaskRows').addEventListener('click', e => {
         const btn = e.target.closest('[data-nems-open-task]');
