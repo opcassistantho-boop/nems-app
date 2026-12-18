@@ -3052,6 +3052,43 @@ function monitoringFilters(user,query){
                 `POSITION(LOWER(${parameter}) IN LOWER(CONCAT_WS(' ',m.store_name,m.sku,m.product_name,m.supplier,m.product_id)))>0`);
         }
     }
+    for (const [key, column, length] of [
+        ['store', 'm.store_name', 255],
+        ['supplier', 'm.supplier', 255],
+        ['product', "CONCAT_WS(' ',m.sku,m.product_name,m.product_id)", 100],
+        ...(user.role === 'ADMIN' ? [['remarks', 'm.action_remarks', 100]] : [])
+    ]) {
+        const value = String(query[key] ?? '').trim().slice(0, length);
+        if (value) add(value, parameter => `POSITION(LOWER(${parameter}) IN LOWER(${column})) > 0`);
+    }
+    for (const [key, column, operator] of [
+        ['expiryFrom', 'm.expiration_date', '>='],
+        ['expiryTo', 'm.expiration_date', '<='],
+        ['editedFrom', 'm.updated_at', '>='],
+        ['editedTo', 'm.updated_at', '<']
+    ]) {
+        const value = String(query[key] ?? '');
+        if (!value) continue;
+        const date = new Date(value + 'T00:00:00Z');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(date.getTime()) ||
+            date.toISOString().slice(0, 10) !== value || value.startsWith('0000')) {
+            throw appError(400, 'Enter a valid filter date.');
+        }
+        add(value, parameter => {
+            if (key === 'editedFrom') return `${column} >= (${parameter}::date::timestamp AT TIME ZONE 'Asia/Manila')`;
+            if (key === 'editedTo') return `${column} < ((${parameter}::date + 1)::timestamp AT TIME ZONE 'Asia/Manila')`;
+            return `${column} ${operator} ${parameter}::date`;
+        });
+    }
+    const quantity = String(query.quantity ?? '');
+    if (quantity) {
+        if (!/^\d+$/.test(quantity) || Number(quantity) < 1 || Number(quantity) > 2147483647) {
+            throw appError(400, 'Enter a valid quantity in pieces.');
+        }
+        add(quantity, parameter => `m.quantity = ${parameter}::integer`);
+    }
+    if (query.source === 'MY_TASKS') clauses.push('m.monitoring_id IS NULL');
+    if (query.source === 'STORE_ENCODING') clauses.push('m.monitoring_id IS NOT NULL');
     return {args,where:clauses.join(' AND ')};
 }
 app.get('/api/scale/monitoring',authenticate,secureRoute(async(req,res)=>{

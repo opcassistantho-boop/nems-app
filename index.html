@@ -755,6 +755,42 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
             </div>
         </dialog>
  
+        <details id="monitorColumnFilters">
+            <summary>Filter Monitoring records</summary>
+            <form class="filters" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;margin:12px 0" onsubmit="event.preventDefault(); nemsMonitoringFilterChanged()">
+                <label>Store
+                    <input name="store" list="monitorStoreOptions" maxlength="255">
+                    <datalist id="monitorStoreOptions"></datalist>
+                </label>
+                <label>Supplier
+                    <input name="supplier" list="monitorSupplierOptions" maxlength="255">
+                    <datalist id="monitorSupplierOptions"></datalist>
+                </label>
+                <label>SKU / Product
+                    <input name="product" maxlength="100">
+                </label>
+                <label>Expiration from <input name="expiryFrom" type="date"></label>
+                <label>Expiration to <input name="expiryTo" type="date"></label>
+                <label>Quantity (pcs) <input name="quantity" type="number" min="1" max="2147483647"></label>
+                <label>Last edited from <input name="editedFrom" type="date"></label>
+                <label>Last edited to <input name="editedTo" type="date"></label>
+                <label>Record source
+                    <select name="source">
+                        <option value="">All sources</option>
+                        <option value="STORE_ENCODING">Store Encoding</option>
+                        <option value="MY_TASKS">My Tasks</option>
+                    </select>
+                </label>
+                <label class="adminOnly hidden">Action / Remarks
+                    <input name="remarks" maxlength="100">
+                </label>
+                <div>
+                    <button type="submit">Apply Filters</button>
+                    <button type="reset" class="secondary" onclick="setTimeout(nemsMonitoringFilterChanged, 0)">Clear Filters</button>
+                </div>
+            </form>
+        </details>
+
         <div class="tablewrap">
             <table>
                 <thead>
@@ -1875,6 +1911,7 @@ function showPage(page) {
     }
  
     if (page === 'monitoring') {
+        void loadMonitoringFilterOptions();
         loadMonitoring();
     }
  
@@ -1931,6 +1968,8 @@ async function refreshDashboard() {
 function openMonitoringCategory(category) {
     el('monitorCategory').value = category;
     el('monitorSearch').value = '';
+    el('monitorColumnFilters').querySelector('form').reset();
+    nemsMonitoringPage = 1;
     showPage('monitoring');
 }
  
@@ -1950,13 +1989,35 @@ function nemsMonitoringFilterChanged(){
     nemsMonitoringClear('Loading matching records…');
     nemsMonitorSearchTimer=setTimeout(()=>void loadMonitoring(),300);
 }
+async function loadMonitoringFilterOptions() {
+    const account = currentUser?.email;
+    const lists = await Promise.allSettled([api('/api/stores'), api('/api/suppliers')]);
+    if (currentUser?.email !== account) return;
+    for (const [index, id, field] of [
+        [0, 'monitorStoreOptions', 'store_name'],
+        [1, 'monitorSupplierOptions', 'supplier_name']
+    ]) {
+        const records = lists[index].status === 'fulfilled' ? lists[index].value : [];
+        const names = [...new Set(records.map(record => record[field]).filter(Boolean))];
+        el(id).replaceChildren(...names.map(name => new Option(name, name)));
+    }
+}
+
+let appliedMonitoringFilters = {};
+el('monitorColumnFilters').querySelector('form').addEventListener('submit', event => {
+    appliedMonitoringFilters = Object.fromEntries(new FormData(event.currentTarget));
+});
+el('monitorColumnFilters').querySelector('form').addEventListener('reset', () => {
+    appliedMonitoringFilters = {};
+});
+
 async function loadMonitoring(){
     const generation=++nemsMonitoringGeneration,owner=currentUser?.email;
     const category=el('monitorCategory').value,search=el('monitorSearch').value.trim();
     const valid=()=>generation===nemsMonitoringGeneration&&currentUser?.email===owner&&el('monitorCategory').value===category&&el('monitorSearch').value.trim()===search;
     nemsMonitoringClear('Loading matching records…');
     try{
-        const data=await api('/api/scale/monitoring?'+new URLSearchParams({page:nemsMonitoringPage,limit:50,category,search}));
+        const data=await api('/api/scale/monitoring?'+new URLSearchParams({page:nemsMonitoringPage,limit:50,category,search,...appliedMonitoringFilters}));
         if(!valid())return;
         monitoring=data.records;nemsMonitoringMore=data.has_more;renderMonitoring();
         let pager=el('nemsMonitoringPager');if(!pager){pager=document.createElement('div');pager.id='nemsMonitoringPager';el('monitorCount').after(pager);}
