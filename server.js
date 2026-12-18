@@ -2075,7 +2075,13 @@ app.get(
                     sr.employee_name,
                     sr.remarks AS store_remarks,
                     sr.account_email AS store_account_email
-                FROM public.nems_monitoring_history h
+                FROM (
+                    SELECT h.*
+                    FROM public.nems_monitoring_history h
+                    WHERE ${scope.sql}
+                    ORDER BY h.changed_at DESC, h.history_id DESC
+                    LIMIT 10
+                ) h
                 LEFT JOIN LATERAL (
                     SELECT r.employee_name, r.remarks, r.account_email, r.created_at AS remark_created_at
                     FROM public.nems_store_remarks r
@@ -2095,16 +2101,40 @@ app.get(
                     ORDER BY ABS(EXTRACT(EPOCH FROM (r.created_at - h.changed_at))), r.remark_id DESC
                     LIMIT 1
                 ) sr ON TRUE
-                WHERE ${scope.sql}
-                ORDER BY
-                    h.changed_at DESC,
-                    h.history_id DESC
-                LIMIT 10
+
+                ORDER BY h.changed_at DESC, h.history_id DESC
                 `,
                 scope.args
             );
  
-            res.json(rows);
+            const { rows: taskRows } = await pool.query(
+                `
+                SELECT 'task-' || recent.remark_id AS history_id,
+                       recent.store_name, recent.store_email,
+                       p.supplier_name AS supplier, p.sku, p.product_name,
+                       'UPDATE' AS action,
+                       recent.created_at AS changed_at,
+                       recent.employee_name, recent.remarks AS store_remarks,
+                       recent.account_email AS store_account_email
+                FROM (
+                    SELECT h.remark_id, h.store_name, h.store_email, h.product_id,
+                           h.created_at, h.employee_name, h.remarks, h.account_email
+                    FROM public.nems_store_remarks h
+                    WHERE h.source = 'MY_TASKS'
+                      AND h.details ? 'no_stock'
+                      AND (${scope.sql})
+                    ORDER BY h.created_at DESC, h.remark_id DESC
+                    LIMIT 10
+                ) recent
+                LEFT JOIN public.products p ON p.product_id = recent.product_id
+                ORDER BY recent.created_at DESC, recent.remark_id DESC
+                `,
+                scope.args
+            );
+            const latest = [...rows, ...taskRows].sort(
+                (a, b) => new Date(b.changed_at) - new Date(a.changed_at)
+            );
+            res.json(latest.slice(0, 10));
  
         } catch (error) {
             databaseError(
