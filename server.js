@@ -3016,7 +3016,12 @@ function monitoringFilters(user,query){
         let t;if(category!=='LATER'){args.push(today);t='$'+args.length+'::date';}
         let end;if(category==='ORANGE'||category==='LATER'){args.push(six.toISOString().slice(0,10));end='$'+args.length+'::date';}
         clauses.push(({EXPIRED:`m.expiration_date<${t}`,RED:`m.expiration_date BETWEEN ${t} AND ${t}+30`,BLUE:`m.expiration_date BETWEEN ${t}+31 AND ${t}+60`,GREEN:`m.expiration_date BETWEEN ${t}+61 AND ${t}+90`,ORANGE:`m.expiration_date>${t}+90 AND m.expiration_date<=${end}`,LATER:`m.expiration_date>${end}`})[category]);}
-    if(search)add(search,p=>`POSITION(LOWER(${p}) IN LOWER(CONCAT_WS(' ',m.store_name,m.sku,m.product_name,m.supplier)))>0`);
+    if (search) {
+        for (const term of search.split(/\s+/u)) {
+            add(term, parameter =>
+                `POSITION(LOWER(${parameter}) IN LOWER(CONCAT_WS(' ',m.store_name,m.sku,m.product_name,m.supplier,m.product_id)))>0`);
+        }
+    }
     return {args,where:clauses.join(' AND ')};
 }
 app.get('/api/scale/monitoring',authenticate,secureRoute(async(req,res)=>{

@@ -638,7 +638,7 @@ body.nems-side-layout.nems-side-collapsed main{margin-left:12px}
  
             <input
                 id="monitorSearch"
-                placeholder="Search store, SKU, product or supplier"
+                placeholder="Search store, SKU, product ID, name or supplier"
                 oninput="nemsMonitoringFilterChanged()"
             >
         </div>
@@ -1993,31 +1993,8 @@ function nemsMonitoringExpiryClass(value) {
 }
  
 function renderMonitoring() {
-    const category = '';
- 
-    const search = el('monitorSearch')
-        .value
-        .trim()
-        .toLowerCase();
- 
-    const rows = monitoring.filter(item => {
-        const matchesCategory =
-            !category ||
-            item.category === category;
- 
-        const text = [
-            item.store_name,
-            item.sku,
-            item.product_name,
-            item.supplier
-        ].join(' ').toLowerCase();
- 
-        return (
-            matchesCategory &&
-            text.includes(search)
-        );
-    });
- 
+    const rows = monitoring;
+
     el('monitorBody').innerHTML = rows.length
         ? rows.map(item => `
             <tr>
