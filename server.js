@@ -1825,6 +1825,37 @@ app.patch(
 // ACTIVITY HISTORY ACCESS CONTROL
 // ==========================================
  
+// Combine Monitoring changes and saved My Tasks product activity.
+const activityHistorySQL = `
+    SELECT history_id::text AS history_id, history_id AS event_id,
+           monitoring_id, store_email, store_name, supplier,
+           product_id, sku::text AS sku, product_name,
+           action::text AS action, changed_by,
+           old_values::jsonb AS old_values, new_values::jsonb AS new_values,
+           changed_fields::jsonb AS changed_fields, changed_at,
+           NULL::text AS task_employee, NULL::text AS task_remarks,
+           NULL::text AS task_account
+    FROM public.nems_monitoring_history
+    UNION ALL
+    SELECT 'task-' || r.remark_id, r.remark_id,
+           NULL, r.store_email, r.store_name, p.supplier_name,
+           r.product_id, p.sku::text, p.product_name,
+           CASE WHEN r.details->>'before' IS NULL THEN 'INSERT' ELSE 'UPDATE' END,
+           r.account_email, NULLIF(r.details->'before', 'null'::jsonb),
+           snapshot.new_values,
+           (SELECT COALESCE(jsonb_object_agg(f.key, f.value), '{}'::jsonb)
+            FROM jsonb_each(snapshot.new_values) f
+            WHERE NULLIF(r.details->'before'->f.key, 'null'::jsonb)
+                  IS DISTINCT FROM NULLIF(f.value, 'null'::jsonb)),
+           r.created_at, r.employee_name, r.remarks, r.account_email
+    FROM public.nems_store_remarks r
+    LEFT JOIN public.products p ON p.product_id = r.product_id
+    CROSS JOIN LATERAL (
+        SELECT r.details - 'before' - 'revision' AS new_values
+    ) snapshot
+    WHERE r.source = 'MY_TASKS' AND r.details ? 'no_stock'
+`;
+
 function historyScope(user) { return storeScope(user, 'h'); }
 
 function historyQueryParameters(req, scope) {
@@ -1957,7 +1988,7 @@ app.get(
             const countResult = await pool.query(
                 `
                 SELECT COUNT(*)::integer AS total
-                FROM public.nems_monitoring_history h
+                FROM (${activityHistorySQL}) h
                 WHERE ${filters.where}
                 `,
                 filters.args
@@ -1989,10 +2020,10 @@ app.get(
                     h.new_values,
                     h.changed_fields,
                     h.changed_at,
-                    sr.employee_name,
-                    sr.remarks AS store_remarks,
-                    sr.account_email AS store_account_email
-                FROM public.nems_monitoring_history h
+                    COALESCE(h.task_employee, sr.employee_name) AS employee_name,
+                    COALESCE(h.task_remarks, sr.remarks) AS store_remarks,
+                    COALESCE(h.task_account, sr.account_email) AS store_account_email
+                FROM (${activityHistorySQL}) h
                 LEFT JOIN LATERAL (
                     SELECT r.employee_name, r.remarks, r.account_email, r.created_at AS remark_created_at
                     FROM public.nems_store_remarks r
@@ -2015,7 +2046,7 @@ app.get(
                 WHERE ${filters.where}
                 ORDER BY
                     h.changed_at DESC,
-                    h.history_id DESC
+                    h.event_id DESC, h.history_id DESC
                 LIMIT $${limitIndex}
                 OFFSET $${offsetIndex}
                 `,
@@ -2072,10 +2103,10 @@ app.get(
                     h.changed_by,
                     h.changed_fields,
                     h.changed_at,
-                    sr.employee_name,
-                    sr.remarks AS store_remarks,
-                    sr.account_email AS store_account_email
-                FROM public.nems_monitoring_history h
+                    COALESCE(h.task_employee, sr.employee_name) AS employee_name,
+                    COALESCE(h.task_remarks, sr.remarks) AS store_remarks,
+                    COALESCE(h.task_account, sr.account_email) AS store_account_email
+                FROM (${activityHistorySQL}) h
                 LEFT JOIN LATERAL (
                     SELECT r.employee_name, r.remarks, r.account_email, r.created_at AS remark_created_at
                     FROM public.nems_store_remarks r
@@ -2098,7 +2129,7 @@ app.get(
                 WHERE ${scope.sql}
                 ORDER BY
                     h.changed_at DESC,
-                    h.history_id DESC
+                    h.event_id DESC, h.history_id DESC
                 LIMIT 10
                 `,
                 scope.args
